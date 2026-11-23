@@ -1,0 +1,20 @@
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.140.0   # pin a current version
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+    environment:
+      - GENAI_ENDPOINT=${GENAI_ENDPOINT}          # e.g. https://my-genai-backend:4318
+      - AMP_AGENT_API_KEY=${AMP_AGENT_API_KEY:-}  # optional fallback; agents' own x-amp-api-key wins
+    ports:
+      - "4317:4317"   # OTLP gRPC (your app sends here)
+      - "4318:4318"   # OTLP HTTP
+    depends_on:
+      - jaeger
+
+  jaeger:
+    image: jaegertracing/jaeger:latest   # pin a version once it works
+    ports:
+      - "16686:16686"   # Jaeger UI
+    # OTLP is accepted on 4317/4318 inside the compose network only

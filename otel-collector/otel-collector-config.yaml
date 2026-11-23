@@ -1,0 +1,81 @@
+extensions:
+  # AMP authenticates OTLP with the agent's own key on `x-amp-api-key` (not
+  # `Authorization`). Forward the key each agent sent to the collector, so spans
+  # land under the right agent in AMP; fall back to AMP_AGENT_API_KEY for
+  # senders that don't set one.
+  headers_setter:
+    headers:
+      - action: upsert
+        key: x-amp-api-key
+        from_context: x-amp-api-key
+        default_value: ${env:AMP_AGENT_API_KEY:-}
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        include_metadata: true
+      http:
+        endpoint: 0.0.0.0:4318
+        include_metadata: true
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+  batch:
+    # Keep one batch per API key; otherwise the request metadata is dropped
+    # and headers_setter can't see which agent the spans came from.
+    metadata_keys: [x-amp-api-key]
+
+connectors:
+  routing:
+    default_pipelines: [traces/standard]
+    table:
+      - context: span
+        condition: >-
+          attributes["gen_ai.system"] != nil
+          or attributes["gen_ai.operation.name"] != nil
+          or attributes["gen_ai.provider.name"] != nil
+          or attributes["llm.request.type"] != nil
+          or attributes["traceloop.span.kind"] != nil
+          or attributes["gen_ai.agent.name"] != nil
+          or attributes["module"] == "workflow"
+          or IsMatch(name, "^ballerinax/ai[.]")
+        # The last three cover Ballerina agents: the durable (workflow) agent's
+        # spans carry workflow.* attributes, not gen_ai.operation.name, and
+        # ai.<provider>/ModelProvider spans carry no gen_ai.* attributes at all.
+        pipelines: [traces/genai]
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+
+  otlphttp/genai:
+    endpoint: ${env:GENAI_ENDPOINT}
+    auth:
+      authenticator: headers_setter
+
+  debug:
+    verbosity: basic
+
+service:
+  extensions: [headers_setter]
+  pipelines:
+    traces/in:
+      receivers: [otlp]
+      processors: [memory_limiter]
+      exporters: [routing]
+
+    traces/genai:
+      receivers: [routing]
+      processors: [batch]
+      exporters: [otlphttp/genai, debug]
+
+    traces/standard:
+      receivers: [routing]
+      processors: [batch]
+      exporters: [otlp/jaeger]
