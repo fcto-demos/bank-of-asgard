@@ -184,7 +184,7 @@ multidict==7.2.1
     #   yarl
 openai==2.42.0
     # via langchain-openai
-opentelemetry-api==1.45.1
+opentelemetry-api==1.45.2
     # via
     #   -r requirements.in
     #   google-api-core
@@ -250,7 +250,7 @@ opentelemetry-exporter-otlp-proto-http==1.45.1
     # via
     #   amp-instrumentation
     #   traceloop-sdk
-opentelemetry-instrumentation==0.66b1
+opentelemetry-instrumentation==0.66b2
     # via
     #   opentelemetry-instrumentation-agno
     #   opentelemetry-instrumentation-alephalpha
@@ -311,7 +311,7 @@ opentelemetry-instrumentation-groq==0.62.4
     # via traceloop-sdk
 opentelemetry-instrumentation-haystack==0.62.4
     # via traceloop-sdk
-opentelemetry-instrumentation-httpx==0.66b1
+opentelemetry-instrumentation-httpx==0.66b2
     # via -r requirements.in
 opentelemetry-instrumentation-lancedb==0.62.4
     # via traceloop-sdk
@@ -321,7 +321,7 @@ opentelemetry-instrumentation-litellm==0.62.4
     # via traceloop-sdk
 opentelemetry-instrumentation-llamaindex==0.62.4
     # via traceloop-sdk
-opentelemetry-instrumentation-logging==0.66b1
+opentelemetry-instrumentation-logging==0.66b2
     # via traceloop-sdk
 opentelemetry-instrumentation-marqo==0.62.4
     # via traceloop-sdk
@@ -341,23 +341,23 @@ opentelemetry-instrumentation-pinecone==0.60.0
     # via traceloop-sdk
 opentelemetry-instrumentation-qdrant==0.62.4
     # via traceloop-sdk
-opentelemetry-instrumentation-redis==0.66b1
+opentelemetry-instrumentation-redis==0.66b2
     # via traceloop-sdk
 opentelemetry-instrumentation-replicate==0.62.4
     # via traceloop-sdk
-opentelemetry-instrumentation-requests==0.66b1
+opentelemetry-instrumentation-requests==0.66b2
     # via traceloop-sdk
 opentelemetry-instrumentation-sagemaker==0.62.4
     # via traceloop-sdk
-opentelemetry-instrumentation-sqlalchemy==0.66b1
+opentelemetry-instrumentation-sqlalchemy==0.66b2
     # via traceloop-sdk
-opentelemetry-instrumentation-threading==0.66b1
+opentelemetry-instrumentation-threading==0.66b2
     # via traceloop-sdk
 opentelemetry-instrumentation-together==0.62.4
     # via traceloop-sdk
 opentelemetry-instrumentation-transformers==0.62.4
     # via traceloop-sdk
-opentelemetry-instrumentation-urllib3==0.66b1
+opentelemetry-instrumentation-urllib3==0.66b2
     # via traceloop-sdk
 opentelemetry-instrumentation-vertexai==0.62.4
     # via traceloop-sdk
@@ -374,7 +374,7 @@ opentelemetry-proto==1.45.1
     #   opentelemetry-exporter-otlp-proto-common
     #   opentelemetry-exporter-otlp-proto-grpc
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-sdk==1.45.1
+opentelemetry-sdk==1.45.2
     # via
     #   amp-instrumentation
     #   opentelemetry-exporter-otlp-common
@@ -382,7 +382,7 @@ opentelemetry-sdk==1.45.1
     #   opentelemetry-exporter-otlp-proto-http
     #   opentelemetry-semantic-conventions-ai
     #   traceloop-sdk
-opentelemetry-semantic-conventions==0.66b1
+opentelemetry-semantic-conventions==0.66b2
     # via
     #   opentelemetry-instrumentation
     #   opentelemetry-instrumentation-agno
@@ -460,7 +460,7 @@ opentelemetry-semantic-conventions-ai==0.5.1
     #   opentelemetry-instrumentation-weaviate
     #   opentelemetry-instrumentation-writer
     #   traceloop-sdk
-opentelemetry-util-http==0.66b1
+opentelemetry-util-http==0.66b2
     # via
     #   opentelemetry-instrumentation-httpx
     #   opentelemetry-instrumentation-requests

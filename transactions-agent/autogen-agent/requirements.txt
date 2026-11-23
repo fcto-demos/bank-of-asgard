@@ -19,7 +19,7 @@ cryptography>=50.0.0
 # Security floors for transitive dependencies (pip-audit)
 anyio>=4.14.2
 certifi>=2026.10.19
-opentelemetry-api>=1.45.1
+opentelemetry-api>=1.45.2
 pillow>=13.0.0
 pydantic-settings>=2.14.2
 urllib3>=2.8.0

@@ -22,7 +22,7 @@ asgardeo-ai==0.2.4
 amp-instrumentation==0.4.1
 # HTTP client spans + traceparent propagation for httpx (Traceloop only instruments
 # requests/urllib3); keep on the same contrib release line as opentelemetry-instrumentation
-opentelemetry-instrumentation-httpx==0.66b1
+opentelemetry-instrumentation-httpx==0.66b2
 mcp>=1.30.0,!=2.0.*,!=2.1.*
 # A2A 1.0 client for the Savings Goals Agent (app/a2a_client.py) — the WSO2 AI Gateway's
 # agent proxy speaks A2A 1.0 only, which needs the 1.x SDK
@@ -33,4 +33,4 @@ wrapt>=1.17.0
 # Security floors for transitive dependencies (pip-audit)
 certifi>=2026.10.19
 multidict>=6.9.1
-opentelemetry-api>=1.45.1
+opentelemetry-api>=1.45.2
