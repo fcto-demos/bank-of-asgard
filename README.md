@@ -271,6 +271,8 @@ If the ministry refuses a signature, the chat says why. Either the consent was g
 
 A ministry officer reviews the evidence for provisional reliefs (professional travel) in the Ministry inbox, `http://localhost:8014/tax-agent/inbox`, which the durable agent serves: the Ministry of Finance's home page, whose **Evidence review** section shows each claim, what accepting or rejecting it does to the tax due, and a declaration the officer signs before deciding. The officer signs in with their own account through **BOA-Tax**, and the ministry accepts a review only from a token carrying the officer scope, from someone other than the return's citizen.
 
+The inbox loads the waiting claims when the officer signs in and doesn't poll for new ones, so sign in after the return is filed, or press **Refresh** in the **Evidence review** section. A claim drops off the page on its own once it is decided or its deadline passes.
+
 1. On the ministry's API resource (above), add the scope `review_tax_claims`, and authorise it on the **BOA-Tax** app alongside `file_tax_return`.
 2. On **BOA-Tax**, add the redirect URL `http://localhost:8014/tax-agent/inbox` and the allowed origin `http://localhost:8014`. The page exchanges the sign-in code from the browser, so the origin must be allowed.
 3. Create a role **tax-officer** with the `review_tax_claims` permission, at the same audience level as **BOA-Tax**. Don't give it to the bank's users.
@@ -328,16 +330,16 @@ When changing a port, also update:
 
 ## **Credentials**
 
-| Env var pair                                          | Issued by                       | Used for                                                     | Validates in        | SAMPLE VALUE                        |
-| ----------------------------------------------------- | ------------------------------- | ------------------------------------------------------------ | ------------------- | ----------------------------------- |
-| `AGENT_APP_ID`                                        | Asgardeo / IS (public app)      | PKCE login — identifies the app to the IDP                   | IDP login page      | AGENT_123                           |
-| `TRANSACTIONS_AGENT_ID` + `TRANSACTIONS_AGENT_SECRET` | Asgardeo / IS (agent principal) | OBO token exchange (Flow 1) — credentials in native auth step | Transactions API    | AGENTID_123 / AGENTSECRET_123       |
-| `MCP_CLIENT_ID`                                       | Asgardeo / IS (public app)      | MCP bearer token (Flow 3)                                    | Agencies MCP Server | MCP_123                             |
-| `SAVINGS_AGENT_CLIENT_ID`                             | Asgardeo / IS (public app)      | Savings Goals agent bearer token (client-credentials)        | Savings Goals Agent | SAVINGS_123                         |
-| `TAX_AGENT_CLIENT_ID`                                 | Asgardeo / IS (public app)      | Tax agent bearer token (client-credentials)                  | Tax Agent           | TAX_123                             |
-| `GATEWAY_CLIENT_ID` + `GATEWAY_CLIENT_SECRET`         | WSO2 AI Gateway                 | LLM API access via gateway (Flow 4 only)                     | WSO2 AI Gateway     | GW_CLIENTID / GWCLIENT_SECRET       |
-| `APP_CLIENT_ID`                                       | Asgardeo / IS                   | Credential for FrontEnd App                                  | IS                  | APP_123                             |
-| `SERVER APP ID` + `SECRET`                            | Asgardeo / IS                   | Credentials for Backend App                                  | IS                  | SERVERID_123 SERVERSEC_123          |
+| Env var pair                                          | Issued by                       | Used for                                                     | Validates in        | SAMPLE VALUE                  |
+| ----------------------------------------------------- | ------------------------------- | ------------------------------------------------------------ | ------------------- | ----------------------------- |
+| `AGENT_APP_ID`                                        | Asgardeo / IS (public app)      | PKCE login — identifies the app to the IDP                   | IDP login page      | AGENT_123                     |
+| `TRANSACTIONS_AGENT_ID` + `TRANSACTIONS_AGENT_SECRET` | Asgardeo / IS (agent principal) | OBO token exchange (Flow 1) — credentials in native auth step | Transactions API    | AGENTID_123 / AGENTSECRET_123 |
+| `MCP_CLIENT_ID`                                       | Asgardeo / IS (public app)      | MCP bearer token (Flow 3)                                    | Agencies MCP Server | MCP_123                       |
+| `SAVINGS_AGENT_CLIENT_ID`                             | Asgardeo / IS (public app)      | Savings Goals agent bearer token (client-credentials)        | Savings Goals Agent | SAVINGS_123                   |
+| `TAX_AGENT_CLIENT_ID`                                 | Asgardeo / IS (public app)      | Tax agent bearer token (client-credentials)                  | Tax Agent           | TAX_123                       |
+| `GATEWAY_CLIENT_ID` + `GATEWAY_CLIENT_SECRET`         | AI Gateway                      | LLM API access via gateway (Flow 4 only)                     | AI Gateway          | GW_CLIENTID / GWCLIENT_SECRET |
+| `APP_CLIENT_ID`                                       | Asgardeo / IS                   | Credential for FrontEnd App                                  | IS                  | APP_123                       |
+| `SERVER APP ID` + `SECRET`                            | Asgardeo / IS                   | Credentials for Backend App                                  | IS                  | SERVERID_123 SERVERSEC_123    |
 
 > `EXPECTED_AUDIENCE` in `agencies-mcp-server/.env` must equal `MCP_CLIENT_ID` — Asgardeo / IS puts the requesting application's client ID in the `aud` claim.
 > `EXPECTED_AUDIENCE` in `savings-goals-agent/.env` must equal `SAVINGS_AGENT_CLIENT_ID` for the same reason.
@@ -554,7 +556,7 @@ OPENAI_API_KEY=<OPENAI_API_KEY>
 # MISTRAL_API_KEY=<MISTRAL_API_KEY>
 
 # WSO2 API Gateway (only when gateway.enabled: true in llm_config.yaml) —
-# gateway-setup/provision.py --write-env fills these in, see "Using WSO2 AI Gateway"
+# gateway-setup/provision.py --write-env fills these in, see "Using AI Gateway"
 # GATEWAY_BASE_URL=<GATEWAY_BASE_URL>
 # GATEWAY_BASE_URL_SECURED=<GATEWAY_BASE_URL_SECURED>
 # GATEWAY_AUTH_MODE=oauth                     # oauth (default) | apikey
@@ -658,7 +660,7 @@ curl -s -X POST http://localhost:8013/ -H 'A2A-Version: 1.0' -H "Authorization: 
   "spending_summary":"dining up 8%","monthly_recoverable":47.97}}]}}}'
 ```
 
-The Coordinator reads the card from `SAVINGS_AGENT_A2A_URL` (in `transactions-agent/.env`) once, then sends its messages to the JSON-RPC endpoint the card advertises. That endpoint is `A2A_PUBLIC_URL` on a direct call. Set `A2A_PUBLIC_URL` to the URL callers really use, such as the agent's Agent Manager endpoint, or they'll be sent to `localhost:8013`. Behind the WSO2 AI Gateway's agent proxy, the gateway rewrites the card's URLs to its own (see [Savings Goals Agent over A2A](#savings-goals-agent-over-a2a) below). The card text mirrors `savings-goals-agent/description.md`.
+The Coordinator reads the card from `SAVINGS_AGENT_A2A_URL` (in `transactions-agent/.env`) once, then sends its messages to the JSON-RPC endpoint the card advertises. That endpoint is `A2A_PUBLIC_URL` on a direct call. Set `A2A_PUBLIC_URL` to the URL callers really use, such as the agent's Agent Manager endpoint, or they'll be sent to `localhost:8013`. Behind the AI Gateway's agent proxy, the gateway rewrites the card's URLs to its own (see [Savings Goals Agent over A2A](#savings-goals-agent-over-a2a) below). The card text mirrors `savings-goals-agent/description.md`.
 
 ### Trace structure (LangChain agent)
 
@@ -739,7 +741,7 @@ The ministry's agent is `durable-tax-agent/`. Set it up as described in [durable
 The relief categories in `durable-tax-agent/functions.bal` (`reliefRules`) and the bank-side mapping in `transactions-agent/app/tax.py` (`CATEGORY_TO_RELIEF`) must stay in step — the ministry grants relief only for rules it publishes, and silently ignores any category it does not recognise.
 
 > [!NOTE]
-> Deductions are computed from generated demo transactions, so the totals depend on the seeded data for the signed-in user. With a full year of data a typical run yields a few thousand in deductions on ~50k of income.
+> Deductions are computed from generated demo transactions, so the totals depend on the seeded data for the signed-in user.
 
 ## LLM Configuration
 
@@ -773,15 +775,15 @@ LLM_CONFIG_PATH=/etc/config/llm_config.yaml  # or the file itself
 
 Supported by all four Python services — `transactions-agent/{langchain,autogen,strands}-agent/service.py` and `savings-goals-agent/server.py` — each reading its own `.env`. The durable tax agent sets its model in its own `Config.toml` (`llmModel`).
 
-# Using WSO2 AI Gateway (recommended )
+# Configuring AI Gateway
 
-### Automated install on an existing WSO2 AI Gateway
+### Automated install on an existing AI Gateway
 
-If you run a WSO2 AI Gateway (1.2+) managed by AI Workspace, [gateway-setup/](gateway-setup/README.md) provisions everything for you. That covers:
+The [gateway-setup/](gateway-setup/README.md) scripts provision everything you need to use the AI Gateway (STS 2026+) managed. That covers:
 - the LLM proxies: v1 passthrough, and v2 with guardrails (request size, prompt injection, semantic topic guard, content safety, date-of-birth redaction);
 - one application and API key per agent;
 - the agencies MCP proxy and the transactions REST API;
-- optionally, the Savings Goals Agent's A2A agent proxy, on a standalone A2A gateway's controller (AI Workspace can't manage A2A gateways yet; see [Savings Goals Agent over A2A](#savings-goals-agent-over-a2a)).
+- optionally, the Savings Goals Agent's A2A agent proxy, on a standalone A2A gateway's controller (on-prem AI Workspace can't manage A2A gateways yet; see [Savings Goals Agent over A2A](#savings-goals-agent-over-a2a)).
 
 They can be deployed to separate LLM, MCP and API gateways, in the project of your choice. It also writes each agent's gateway settings:
 
@@ -793,7 +795,7 @@ python3 ./gateway-setup/provision.py --write-env        # install, verify, updat
 BIND_HOST=0.0.0.0 ./demo_scripts/start-demo.sh langchain   # gateways in containers must reach the services
 ```
 
-Prerequisites (the gateway image's policies, `config.toml` settings, network), options and teardown are in [gateway-setup/README.md](gateway-setup/README.md). The rest of this section describes the manual setup, e.g. for an APIM 4.x gateway.
+Prerequisites (the gateway image's policies, `config.toml` settings, network), options and teardown are in [gateway-setup/README.md](gateway-setup/README.md). The rest of this section describes the <u>manual</u> setup.
 
 ### LLM APIs
 
@@ -836,7 +838,7 @@ GATEWAY_BASE_URL=<GATEWAY_BASE_URL>
 
 #### API key instead of OAuth
 
-Every service can present a **gateway API key** instead of OAuth client credentials: the WSO2 AI Gateway issues keys per LLM proxy, and the Savings Goals Agent may run at a third party that can't hold client credentials. Set `GATEWAY_AUTH_MODE=apikey` with `GATEWAY_API_KEY` in the service's `.env`. The transactions agent calls two proxies, so it also takes `GATEWAY_API_KEY_SECURED` for v2 (it falls back to `GATEWAY_API_KEY`). For example:
+Every service can present a **gateway API key** instead of OAuth client credentials: the AI Gateway issues keys per LLM proxy, and the Savings Goals Agent may run at a third party that can't hold client credentials. Set `GATEWAY_AUTH_MODE=apikey` with `GATEWAY_API_KEY` in the service's `.env`. The transactions agent calls two proxies, so it also takes `GATEWAY_API_KEY_SECURED` for v2 (it falls back to `GATEWAY_API_KEY`). For example:
 
 ```YAML
 # savings-goals-agent/.env
@@ -890,11 +892,11 @@ A `Bearer` token must still be present on `Authorization` or the forwarded heade
 
 The agencies MCP server serves both MCP transports on port 8012, behind the same bearer-token check:
 - `/sse`: legacy SSE, used for direct calls (`AGENCIES_MCP_URL`).
-- `/mcp`: Streamable HTTP, spec 2025-06-18, which is what the WSO2 AI Gateway's MCP proxy speaks.
+- `/mcp`: Streamable HTTP, spec 2025-06-18, which is what the AI Gateway's MCP proxy speaks.
 
 The agent picks its transport from the URL: Streamable HTTP when the path ends in `/mcp`, otherwise SSE.
 
-On the WSO2 AI Gateway, `gateway-setup/provision.py` creates the MCP proxy (upstream `http://host.docker.internal:8012/mcp`) and sets `MCP_GATEWAY_URL` / `MCP_GATEWAY_ENABLED` for you. On another gateway, proxy it via the publisher console:
+On the AI Gateway, `gateway-setup/provision.py` creates the MCP proxy (upstream `http://host.docker.internal:8012/mcp`) and sets `MCP_GATEWAY_URL` / `MCP_GATEWAY_ENABLED` for you. On another gateway, proxy it via the publisher console:
 
 - **Backend URL**: `http://host.containers.internal:8012/sse` (or `/mcp` for Streamable HTTP)
 - Enable **OAuth2 protection** so the agent must present a bearer token
@@ -907,7 +909,7 @@ When `MCP_GATEWAY_ENABLED` is unset or `false`, the agent connects directly to `
 
 ### 	Savings Goals Agent over A2A
 
-The WSO2 AI Gateway (2026.10.0, with agent governance) can front A2A agents with an **agent proxy**. AI Workspace can't manage A2A gateways yet, so the Savings Goals Agent's proxy goes onto a standalone gateway through that gateway's controller REST API. `python3 ./gateway-setup/provision.py --only a2a --write-env` creates it when `A2A_CONTROLLER_URL`, `A2A_CONTROLLER_USERNAME` and `A2A_GATEWAY_URL` are set in `gateway-setup/.env` and the controller password is exported in your shell (`read -rs A2A_CONTROLLER_PASSWORD && export A2A_CONTROLLER_PASSWORD`; it is never read from a file) (see [gateway-setup/README.md](gateway-setup/README.md#agent-proxy-a2a)). It needs no AI Workspace login, and it writes `SAVINGS_AGENT_A2A_URL=<A2A_GATEWAY_URL>/boa-savings` into `transactions-agent/.env`. The proxy:
+The AI Gateway (2026.10.0, with agent governance) can front A2A agents with an **agent proxy**. AI Workspace on-prem can't manage A2A gateways yet, so the Savings Goals Agent's proxy goes onto a standalone gateway through that gateway's controller REST API. `python3 ./gateway-setup/provision.py --only a2a --write-env` creates it when `A2A_CONTROLLER_URL`, `A2A_CONTROLLER_USERNAME` and `A2A_GATEWAY_URL` are set in `gateway-setup/.env` and the controller password is exported in your shell (`read -rs A2A_CONTROLLER_PASSWORD && export A2A_CONTROLLER_PASSWORD`; it is never read from a file) (see [gateway-setup/README.md](gateway-setup/README.md#agent-proxy-a2a)). It needs no AI Workspace login, and it writes `SAVINGS_AGENT_A2A_URL=<A2A_GATEWAY_URL>/boa-savings` into `transactions-agent/.env`. The proxy:
 
 - forwards to `http://host.docker.internal:8013` (`SAVINGS_A2A_UPSTREAM`), on both bindings: JSON-RPC at `/boa-savings` and HTTP+JSON at `/boa-savings/v1`;
 - serves the agent's own card in passthrough mode, with its URLs rewritten to the gateway's. The Coordinator reads the card through the proxy, so it also sends its messages through the proxy, and every call goes through the proxy's policies;
@@ -917,7 +919,7 @@ To set it up by hand instead, `POST` an `Agent` resource to the controller's `/a
 
 To call the agent directly again, set `SAVINGS_AGENT_A2A_URL=http://localhost:8013`.
 
-### Demo scripts (recommended for local development)
+### Demo scripts
 
 The `demo_scripts/` directory provides s helper scripts that manage the full stack — transactions-api, agencies-mcp-server, savings-goals-agent, the durable tax agent (with Temporal), selected agent, Express server, and frontend — as native processes with health-checked startup, clean teardown, and single-service restart.
 
@@ -1009,7 +1011,7 @@ Logs are written to `.demo-logs/` (one file per service). Process IDs are tracke
 
 The demo scripts bind the MCP, Savings and Tax services to `127.0.0.1` (they read `BIND_HOST`, which defaults to `0.0.0.0` so containers and Agent Manager deployments stay reachable). Run with `BIND_HOST=0.0.0.0 ./demo_scripts/start-demo.sh` if something off-host, such as a container, must reach them.
 
-### Running with Docker / Podman (alternative)
+### Running with Docker / Podman (deprecated)
 
 The compose file uses **profiles** to select which agent implementation to run (`autogen`, `strands`, or `langchain`). Only one agent listens on port 8011 at a time. The `agencies-mcp-server` (port 8012) has no profile and starts automatically alongside whichever agent profile is active.
 
@@ -1057,4 +1059,4 @@ The demo can stay online publicly, but only the frontend (5173), the Node server
 - **Node server `.env`:** set `TRUST_PROXY=1` so rate limits apply per visitor, and `SSL_VERIFY=true` when the IDP has a real certificate.
 - **`transactions-api` `.env`:** set `JWT_ISSUER`. The API logs a warning at startup when it isn't set, because it then doesn't verify the token issuer.
 - **systemd units:** each service may write only to `.demo-logs/`, so a compromised service can't rewrite another service's code or venv.
-- **LLM traffic:** the WSO2 AI Gateway enforces request limits. With `gateway.enabled: false`, the agents instead reject chat messages longer than 4,000 characters.
+- **LLM traffic:** the AI Gateway enforces request limits. With `gateway.enabled: false`, the agents instead reject chat messages longer than 4,000 characters.

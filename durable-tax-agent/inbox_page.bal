@@ -2,8 +2,10 @@
 // evidence for provisional reliefs. Served by this agent at /tax-agent/inbox, because it belongs
 // to the ministry, not to the bank. The page signs the officer in at the identity provider
 // (authorization code + PKCE, public client `expectedAudience`, scope `officerScope`) and calls
-// the officer API with their own token. Claims are built from each run's recorded input, and a
-// claim disappears on its own once it is decided or its deadline passes. The public parts (tax
+// the officer API with their own token. Claims are built from each run's recorded input. They are
+// loaded at sign-in and again only when the officer presses Refresh (no polling, which would add
+// a traced request every few seconds); a claim drops off on its own once it is decided or its
+// deadline passes. The public parts (tax
 // year, deadline, published reliefs) come from /inbox/config, so they always match the rules the
 // agent applies.
 //
@@ -103,6 +105,9 @@ const string INBOX_PAGE = string `<!doctype html>
   .signin-card svg { width: 54px; height: 54px; color: var(--brass); }
   .signin-card h3 { margin: 10px 0 6px; font-size: 19px; font-weight: 600; }
   .signin-card p { color: var(--muted); margin: 0 0 22px; }
+  .toolbar { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+  .btn-refresh { background: var(--surface); color: var(--navy); box-shadow: inset 0 0 0 1px var(--navy); padding: 8px 20px; }
+  .btn-refresh:disabled { opacity: 0.45; cursor: default; }
   .empty { padding: 44px 20px; text-align: center; color: var(--muted); }
   .empty strong { display: block; color: var(--text); font-size: 17px; font-weight: 600; margin-bottom: 4px; }
 
@@ -269,6 +274,7 @@ const string INBOX_PAGE = string `<!doctype html>
     <p class="subtitle">Each claim below was filed with a relief that needs evidence. Check it, then accept or reject it
       before the deadline. A claim nobody reviews in time is withdrawn automatically and the return is amended.</p>
     <div class="stats" id="stats" hidden></div>
+    <div class="toolbar" id="toolbar" hidden><button class="btn btn-refresh" id="refresh">Refresh</button></div>
     <div id="content"><div class="panel empty">Loading&hellip;</div></div>
   </div>
 </section>
@@ -380,6 +386,8 @@ const string INBOX_PAGE = string `<!doctype html>
   function renderSignIn(message) {
     renderWho();
     el("stats").hidden = true;
+    el("toolbar").hidden = true;
+    claimsCache = [];
     renderedKey = null;
     el("content").innerHTML = "<div class=\"panel signin-card\"><svg aria-hidden=\"true\"><use href=\"#emblem\"/></svg>" +
       "<h3>Officer sign-in</h3><p>" + esc(message || "Sign in with your ministry account to review the evidence for provisional reliefs.") +
@@ -532,7 +540,7 @@ const string INBOX_PAGE = string `<!doctype html>
     renderedKey = key;
     var content = el("content");
     if (claimsCache.length === 0) {
-      content.innerHTML = "<div class=\"panel empty\"><strong>No claims waiting for review</strong>New claims appear here as soon as a return with a provisional relief is filed.</div>";
+      content.innerHTML = "<div class=\"panel empty\"><strong>No claims waiting for review</strong>Press Refresh to check for returns filed since.</div>";
       return;
     }
     content.innerHTML = claimsCache.map(claimCard).join("");
@@ -579,6 +587,9 @@ const string INBOX_PAGE = string `<!doctype html>
 
   async function refresh() {
     if (!load(TOKEN_KEY)) { return; }
+    var button = el("refresh");
+    el("toolbar").hidden = false;
+    button.disabled = true; button.textContent = "Refreshing…";
     try {
       var result = await api("/officer/claims");
       claimsCache = result.claims;
@@ -591,13 +602,22 @@ const string INBOX_PAGE = string `<!doctype html>
       } else if (e.message !== "signed out" && claimsCache.length === 0) {
         renderWho();
         el("content").innerHTML = "<div class=\"panel empty\"><strong>The claims couldn't be loaded</strong>" + esc(e.message) +
-          ". Retrying every few seconds.</div>";
+          ". Press Refresh to try again.</div>";
         renderedKey = null;
       }
     }
+    button.disabled = false; button.textContent = "Refresh";
   }
 
+  // Countdowns only; no requests. A claim whose deadline has passed is dropped here, since the
+  // agent withdraws it at the deadline and the page no longer polls to find out.
   function tick() {
+    var open = claimsCache.filter(function (claim) { return secondsLeft(claim.deadline) > 0 || deciding[claim.taskId]; });
+    if (open.length !== claimsCache.length) {
+      claimsCache.forEach(function (claim) { if (open.indexOf(claim) < 0) { delete drafts[claim.taskId]; } });
+      claimsCache = open;
+      renderClaims(false);
+    }
     document.querySelectorAll("[data-deadline]").forEach(function (node) {
       var deadline = node.getAttribute("data-deadline");
       if (!deadline) { return; }
@@ -622,8 +642,8 @@ const string INBOX_PAGE = string `<!doctype html>
       return;
     }
     if (!load(TOKEN_KEY)) { renderSignIn(); return; }
+    el("refresh").onclick = refresh;
     await refresh();
-    setInterval(refresh, 5000);
     setInterval(tick, 1000);
   }
 
