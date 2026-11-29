@@ -1,6 +1,7 @@
 import os
 import logging
 import time
+import unicodedata
 
 import httpx
 import jwt as pyjwt
@@ -87,6 +88,66 @@ AGENCIES: dict[str, list[dict]] = {
                 "+46 8 000 1003", "Mon-Fri 09:00-16:30",
                 ["Business banking", "Foreign exchange", "Trade finance"]),
     ],
+    # Switzerland — French-speaking part (Romandie)
+    "geneva": [
+        _agency("Asgard Genève - Rive Droite", "Rue du Mont-Blanc 14, 1201 Genève",
+                "+41 22 000 10 01", "Mon-Fri 08:30-17:00",
+                ["Current accounts", "Foreign exchange", "Wealth management"]),
+        _agency("Asgard Genève - Rues Basses", "Rue du Rhône 42, 1204 Genève",
+                "+41 22 000 10 02", "Mon-Fri 08:30-17:30",
+                ["Private banking", "Wealth management", "Corporate finance"]),
+        _agency("Asgard Genève - Champel", "Avenue de Champel 21, 1206 Genève",
+                "+41 22 000 10 03", "Mon-Fri 09:00-17:00, Sat 09:00-12:00",
+                ["Current accounts", "Mortgages", "Savings"]),
+        _agency("Asgard Genève - Carouge", "Rue Saint-Joseph 8, 1227 Carouge",
+                "+41 22 000 10 04", "Mon-Fri 09:00-16:30",
+                ["Current accounts", "Business banking", "Insurance"]),
+    ],
+    "lausanne": [
+        _agency("Asgard Lausanne - Saint-François", "Place Saint-François 5, 1003 Lausanne",
+                "+41 21 000 10 01", "Mon-Fri 08:30-17:00",
+                ["Current accounts", "Wealth management", "Mortgages"]),
+        _agency("Asgard Lausanne - Flon", "Voie du Chariot 3, 1003 Lausanne",
+                "+41 21 000 10 02", "Mon-Fri 09:00-17:30, Sat 09:30-12:30",
+                ["Current accounts", "Student banking", "Savings"]),
+        _agency("Asgard Lausanne - Ouchy", "Avenue d'Ouchy 60, 1006 Lausanne",
+                "+41 21 000 10 03", "Mon-Fri 09:00-16:30",
+                ["Business banking", "Foreign exchange", "Trade finance"]),
+    ],
+    "montreux": [
+        _agency("Asgard Montreux - Grand-Rue", "Grand-Rue 30, 1820 Montreux",
+                "+41 21 000 20 01", "Mon-Fri 09:00-16:30",
+                ["Current accounts", "Mortgages", "Foreign exchange"]),
+    ],
+    "neuchatel": [
+        _agency("Asgard Neuchâtel - Centre", "Rue du Seyon 12, 2000 Neuchâtel",
+                "+41 32 000 10 01", "Mon-Fri 08:30-17:00",
+                ["Current accounts", "Mortgages", "Savings"]),
+        _agency("Asgard Neuchâtel - Gare", "Avenue de la Gare 9, 2000 Neuchâtel",
+                "+41 32 000 10 02", "Mon-Fri 09:00-16:30",
+                ["Business banking", "Trade finance", "Insurance"]),
+    ],
+    "fribourg": [
+        _agency("Asgard Fribourg - Pérolles", "Boulevard de Pérolles 17, 1700 Fribourg",
+                "+41 26 000 10 01", "Mon-Fri 08:30-17:00, Sat 09:00-12:00",
+                ["Current accounts", "Student banking", "Savings"]),
+        _agency("Asgard Fribourg - Bourg", "Rue de Lausanne 45, 1700 Fribourg",
+                "+41 26 000 10 02", "Mon-Fri 09:00-16:30",
+                ["Current accounts", "Mortgages", "Business banking"]),
+    ],
+    "sion": [
+        _agency("Asgard Sion - Planta", "Avenue de la Gare 25, 1950 Sion",
+                "+41 27 000 10 01", "Mon-Fri 08:30-12:00, 13:30-17:00",
+                ["Current accounts", "Mortgages", "Insurance"]),
+        _agency("Asgard Sion - Vieille Ville", "Rue du Grand-Pont 10, 1950 Sion",
+                "+41 27 000 10 02", "Mon-Fri 09:00-12:00, 14:00-17:00",
+                ["Current accounts", "Savings", "Wealth management"]),
+    ],
+    "delemont": [
+        _agency("Asgard Delémont - Vieille Ville", "Rue du 23-Juin 18, 2800 Delémont",
+                "+41 32 000 20 01", "Mon-Fri 08:30-12:00, 13:30-16:30",
+                ["Current accounts", "Mortgages", "Business banking"]),
+    ],
     "__default__": [
         _agency("Asgard Central Branch", "1 Yggdrasil Square, Asgard City",
                 "+00 0 000 0001", "Mon-Fri 09:00-17:00",
@@ -99,6 +160,25 @@ AGENCIES: dict[str, list[dict]] = {
                 ["Current accounts", "Foreign exchange", "Wealth management"]),
     ],
 }
+
+# Local / alternate-language town names → AGENCIES key. Lookups are accent-folded
+# first (see _normalize_town), so "Genève" → "geneve", "Neuchâtel" → "neuchatel".
+TOWN_ALIASES: dict[str, str] = {
+    "geneve": "geneva",
+    "genf": "geneva",
+    "ginevra": "geneva",
+    "carouge": "geneva",
+    "neuenburg": "neuchatel",
+    "freiburg im uechtland": "fribourg",
+    "sitten": "sion",
+    "delsberg": "delemont",
+}
+
+
+def _normalize_town(town: str) -> str:
+    """Lower-case, trim, and strip diacritics so "Genève" and "geneve" match."""
+    decomposed = unicodedata.normalize("NFKD", town.strip().lower())
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
 
 
 _jwks_cache: dict | None = None
@@ -224,12 +304,15 @@ def get_agencies(town: str) -> list[dict]:
     """Find Bank of Asgard branches and agencies near a given town.
 
     Args:
-        town: The name of the town or city to search near (e.g. "Paris", "London").
+        town: The name of the town or city to search near (e.g. "Paris", "London",
+            "Genève", "Lausanne"). Local spellings and accents are accepted.
 
     Returns:
         A list of agency objects, each with name, address, phone, opening_hours, and services.
     """
-    result = AGENCIES.get(town.strip().lower(), AGENCIES["__default__"])
+    key = _normalize_town(town)
+    key = TOWN_ALIASES.get(key, key)
+    result = AGENCIES.get(key, AGENCIES["__default__"])
     logger.info("get_agencies(%r) → %d results", town, len(result))
     return result
 

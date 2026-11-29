@@ -172,7 +172,7 @@ const PersonalBankingPage = ({ setSiteSection }) => {
                 </Typography>
                 <Box component="ul" sx={{ pl: 2, m: 0 }}>
                   {[
-                    "Find branches near Stockholm",
+                    "Avez-vous des agences sur Genève?",  
                     "What agencies are close to Paris?",
                     "Show me my last 5 transactions",
                     "How much did I spend last month?",
