@@ -1,0 +1,21 @@
+Bank of Asgard agents installed in namespace "{{ .Release.Namespace }}" (ClusterIP only).
+{{- $mcp := dict "root" $ "c" .Values.agenciesMcp }}
+{{- $sav := dict "root" $ "c" .Values.savingsAgent }}
+{{ if .Values.agenciesMcp.enabled }}
+Agencies MCP server
+  Streamable HTTP : {{ include "boa.serviceUrl" $mcp }}/mcp
+  SSE (legacy)    : {{ include "boa.serviceUrl" $mcp }}/sse
+{{- end }}
+{{ if .Values.savingsAgent.enabled }}
+Savings Goals agent
+  Agent Card      : {{ include "boa.serviceUrl" $sav }}/.well-known/agent-card.json
+  A2A JSON-RPC    : {{ include "boa.serviceUrl" $sav }}/
+  A2A HTTP+JSON   : {{ include "boa.serviceUrl" $sav }}/v1
+  REST            : {{ include "boa.serviceUrl" $sav }}/suggest-goal
+  Card advertises : {{ .Values.savingsAgent.a2aPublicUrl | default (include "boa.serviceUrl" $sav) }}
+{{- end }}
+
+Check the rollout:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl -n {{ .Release.Namespace }} run boa-curl --rm -it --restart=Never --image=curlimages/curl -- \
+    curl -s {{ include "boa.serviceUrl" $sav }}/health

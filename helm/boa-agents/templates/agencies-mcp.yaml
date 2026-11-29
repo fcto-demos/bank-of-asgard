@@ -1,0 +1,105 @@
+{{- $c := .Values.agenciesMcp -}}
+{{- if $c.enabled }}
+{{- $ctx := dict "root" $ "c" $c -}}
+{{- $secretName := include "boa.secretName" $ctx -}}
+{{- $base := dict
+  "IDP_BASE_URL" (required "agenciesMcp.idpBaseUrl is required" $c.idpBaseUrl)
+  "EXPECTED_AUDIENCE" (required "agenciesMcp.expectedAudience is required" $c.expectedAudience)
+  "SSL_VERIFY" (ternary "true" "false" $c.sslVerify)
+  "BIND_HOST" "0.0.0.0"
+  "HOME" "/tmp"
+  "PYTHONDONTWRITEBYTECODE" "1"
+  "PYTHONUNBUFFERED" "1"
+-}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "boa.name" $ctx }}
+  labels:
+    {{- include "boa.labels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: mcp-server
+spec:
+  replicas: {{ $c.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "boa.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "boa.labels" $ctx | nindent 8 }}
+        app.kubernetes.io/component: mcp-server
+        {{- with $c.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with include "boa.podAnnotations" $ctx }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "boa.podSpecCommon" $ctx | nindent 6 }}
+      containers:
+        - name: agencies-mcp-server
+          image: {{ include "boa.image" $ctx }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8012
+              protocol: TCP
+          {{- if $secretName }}
+          envFrom:
+            - secretRef:
+                name: {{ $secretName }}
+          {{- end }}
+          env:
+            {{- include "boa.env" (dict "base" $base "c" $c) | trim | nindent 12 }}
+          # Every HTTP path is behind the bearer check, so probe the socket.
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- with $c.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- with $c.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "boa.name" $ctx }}
+  labels:
+    {{- include "boa.labels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: mcp-server
+spec:
+  type: {{ $c.service.type }}
+  selector:
+    {{- include "boa.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $c.service.port }}
+      targetPort: http
+      protocol: TCP
+      appProtocol: http
+{{- end }}

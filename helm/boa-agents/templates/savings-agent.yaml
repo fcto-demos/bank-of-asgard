@@ -1,0 +1,176 @@
+{{- $c := .Values.savingsAgent -}}
+{{- if $c.enabled }}
+{{- $ctx := dict "root" $ "c" $c -}}
+{{- $secretName := include "boa.secretName" $ctx -}}
+{{- $llm := fromYaml (required "savingsAgent.llmConfig is required" $c.llmConfig) -}}
+{{- $useGateway := and $llm.gateway $llm.gateway.enabled -}}
+{{- $base := dict
+  "IDP_BASE_URL" (required "savingsAgent.idpBaseUrl is required" $c.idpBaseUrl)
+  "EXPECTED_AUDIENCE" (required "savingsAgent.expectedAudience is required" $c.expectedAudience)
+  "SSL_VERIFY" (ternary "true" "false" $c.sslVerify)
+  "SKIP_TOKEN_VALIDATION" (ternary "true" "false" $c.skipTokenValidation)
+  "FORWARDED_AUTH_HEADER" $c.forwardedAuthHeader
+  "INBOUND_API_KEY_HEADER" $c.inboundApiKeyHeader
+  "A2A_PUBLIC_URL" ($c.a2aPublicUrl | default (include "boa.serviceUrl" $ctx))
+  "LLM_CONFIG_PATH" "/etc/config/llm_config.yaml"
+  "DEMO_VERSION" $c.demo.version
+  "DEMO_MAX_ITERATIONS" $c.demo.maxIterations
+  "BIND_HOST" "0.0.0.0"
+  "HOME" "/tmp"
+  "PYTHONDONTWRITEBYTECODE" "1"
+  "PYTHONUNBUFFERED" "1"
+-}}
+{{- if $useGateway }}
+{{- if not (has $c.gateway.authMode (list "oauth" "apikey")) }}
+{{- fail "savingsAgent.gateway.authMode must be oauth or apikey" }}
+{{- end }}
+{{- $_ := set $base "GATEWAY_BASE_URL" (required "savingsAgent.gateway.baseUrl is required when llmConfig has gateway.enabled: true" $c.gateway.baseUrl) }}
+{{- $_ := set $base "GATEWAY_AUTH_MODE" $c.gateway.authMode }}
+{{- if eq $c.gateway.authMode "oauth" }}
+{{- $_ := set $base "GATEWAY_TOKEN_ENDPOINT" (required "savingsAgent.gateway.tokenEndpoint is required in oauth mode" $c.gateway.tokenEndpoint) }}
+{{- else }}
+{{- $_ := set $base "GATEWAY_API_KEY_HEADER" $c.gateway.apiKeyHeader }}
+{{- end }}
+{{- if not $secretName }}
+{{- fail "savingsAgent.secretName is empty: the gateway credentials come from that Secret (see README.md)" }}
+{{- end }}
+{{- end }}
+{{- if $c.amp.enabled }}
+{{- $_ := set $base "AMP_OTEL_ENDPOINT" (required "savingsAgent.amp.otelEndpoint is required when amp.enabled" $c.amp.otelEndpoint) }}
+{{- $_ := set $base "AMP_TRACE_CONTENT" (ternary "true" "false" $c.amp.traceContent) }}
+{{- $_ := set $base "AMP_AGENT_VERSION" ($c.amp.agentVersion | default ($c.image.tag | default $.Chart.AppVersion)) }}
+{{- $_ := set $base "AMP_DEBUG" (ternary "1" "0" $c.amp.debug) }}
+{{- if $c.amp.caBundle.configMap }}
+{{- $_ := set $base "OTEL_EXPORTER_OTLP_CERTIFICATE" (printf "/etc/amp-ca/%s" $c.amp.caBundle.key) }}
+{{- end }}
+{{- end }}
+{{- $ampCa := and $c.amp.enabled $c.amp.caBundle.configMap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "boa.name" $ctx }}-llm-config
+  labels:
+    {{- include "boa.labels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: agent
+data:
+  llm_config.yaml: |
+    {{- $c.llmConfig | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "boa.name" $ctx }}
+  labels:
+    {{- include "boa.labels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: agent
+spec:
+  replicas: {{ $c.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "boa.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "boa.labels" $ctx | nindent 8 }}
+        app.kubernetes.io/component: agent
+        {{- with $c.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        {{- include "boa.podAnnotations" (merge (dict "extra" (dict "checksum/llm-config" ($c.llmConfig | sha256sum))) $ctx) | nindent 8 }}
+    spec:
+      {{- include "boa.podSpecCommon" $ctx | nindent 6 }}
+      containers:
+        - name: savings-goals-agent
+          image: {{ include "boa.image" $ctx }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
+          {{- if $c.amp.enabled }}
+          command: ["amp-instrument", "python", "server.py"]
+          {{- end }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8013
+              protocol: TCP
+          {{- if $secretName }}
+          envFrom:
+            - secretRef:
+                name: {{ $secretName }}
+          {{- end }}
+          env:
+            {{- include "boa.env" (dict "base" $base "c" $c) | trim | nindent 12 }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 45
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - name: llm-config
+              mountPath: /etc/config
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            # Token audit trail (audit_log.py); rotated at 20 MB, so two files at most.
+            - name: demo-logs
+              mountPath: /app/.demo-logs
+            {{- if $ampCa }}
+            - name: amp-ca
+              mountPath: /etc/amp-ca
+              readOnly: true
+            {{- end }}
+            {{- with $c.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: llm-config
+          configMap:
+            name: {{ include "boa.name" $ctx }}-llm-config
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: demo-logs
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- if $ampCa }}
+        - name: amp-ca
+          configMap:
+            name: {{ $c.amp.caBundle.configMap }}
+        {{- end }}
+        {{- with $c.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "boa.name" $ctx }}
+  labels:
+    {{- include "boa.labels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: agent
+spec:
+  type: {{ $c.service.type }}
+  selector:
+    {{- include "boa.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $c.service.port }}
+      targetPort: http
+      protocol: TCP
+      appProtocol: http
+{{- end }}

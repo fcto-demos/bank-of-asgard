@@ -1079,6 +1079,22 @@ Logs are written to `.demo-logs/` (one file per service). Process IDs are tracke
 
 The demo scripts bind the MCP, Savings and Tax services to `127.0.0.1` (they read `BIND_HOST`, which defaults to `0.0.0.0` so containers and Agent Manager deployments stay reachable). Run with `BIND_HOST=0.0.0.0 ./demo_scripts/start-demo.sh` if something off-host, such as a container, must reach them.
 
+### Running on Kubernetes (Helm)
+
+The `helm/boa-agents/` chart deploys the Agencies MCP server and the Savings Goals agent to a Kubernetes cluster, such as the one that runs Agent Manager, in their own namespace (`boa`). Both get ClusterIP services only, so they are reached on in-cluster service DNS:
+
+- MCP: `http://agencies-mcp-server.boa.svc.cluster.local:8012/mcp` (Streamable HTTP) or `/sse`
+- Savings agent: `http://savings-goals-agent.boa.svc.cluster.local:8013` (Agent Card at `/.well-known/agent-card.json`)
+
+In short: build and push the two images for the nodes' architecture (`savings-goals-agent/Dockerfile` is new), create a registry pull secret if your registry doesn't allow anonymous pulls (Nexus doesn't by default), fill in `helm/boa-agents/values.yaml` (no secrets ever go there), store the Savings agent's keys in OpenBao, which the cluster already runs (the chart's `ExternalSecret` turns them into the pod's Secret; a hand-made Secret works too), then install:
+
+```bash
+helm upgrade --install boa-agents helm/boa-agents -n boa --create-namespace \
+  --set-file savingsAgent.llmConfig=llm_config.yaml
+```
+
+The chart works with Helm 3 and Helm 4. Image build commands, the Secret, a values example, Agent Manager tracing (`savingsAgent.amp.enabled`), the optional NetworkPolicy and how to point the AI Gateway proxies at the services are in [helm/boa-agents/README.md](helm/boa-agents/README.md).
+
 ### Running with Docker / Podman (deprecated)
 
 The compose file uses **profiles** to select which agent implementation to run (`autogen`, `strands`, or `langchain`). Only one agent listens on port 8011 at a time. The `agencies-mcp-server` (port 8012) has no profile and starts automatically alongside whichever agent profile is active.
