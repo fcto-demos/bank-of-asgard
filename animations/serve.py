@@ -8,7 +8,8 @@ fallback copy. /api/session leaves the amctl session refreshed. /api/token-audit
 returns the demo's token audit trail (.demo-logs/token-audit.jsonl), oldest first,
 for token-flow.html.
 
-architecture-flow.html is a static page (scripted scenarios, no API calls).
+architecture-flow.html and architecture-overview.html (the animated
+docs/architecture.drawio) are static pages (scripted scenarios, no API calls).
 """
 
 import json
