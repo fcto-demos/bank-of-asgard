@@ -353,6 +353,22 @@ The Asgard Assistant column is resizable — drag the handle on its right edge, 
 
 The chosen width is remembered per browser via `localStorage`, so it survives reloads and navigation mid-demo. It is not shared between machines or browsers, and a browser blocking site data simply falls back to the default. The handle is hidden below the `md` breakpoint, where the columns stack. This applies everywhere the assistant appears: the transactions, personal banking and business profile pages, and the business member view.
 
+### Token usage under each answer
+
+With the LangChain agent, each answer carries a row of small chips with the turn's token usage, as the model reported it in its own `usage` fields (summed over that turn's LLM calls):
+
+- **`N in / N out tokens`**: every input token the model read, and the tokens it wrote. Anthropic reports input in three parts that don't overlap, and "in" is their sum. When caching played a part, the split follows:
+- **`N from cache`** (green): read from Anthropic's prompt cache, billed at about 0.1× the input price.
+- **`N written to cache`**: processed and stored in that cache, billed at 1.25×.
+- **`N uncached`**: neither, billed at the normal price. Anthropic's `input_tokens` field is only this part. Since the agent caches up to the last block of each request, it's usually just a few tokens.
+- **`▸ N LLM calls`**: shown when the turn needed more than one call (tool use). The first chip then reads "(total)". Click this one to open a line per call, labelled by what the call did ("asked for GetAgencies", "wrote the answer"), with that call's own counts. That shows how each call reads what the previous one wrote to the cache.
+
+"Cached" is Anthropic's prompt caching, which the agent requests with `cache_control`. It has nothing to do with the AI Gateway's `semantic-cache` policy. That policy isn't on the Bank of Asgard LLM routes; if one were added, a cache hit would replay the stored response, so the chips would show the usage of the call that originally filled the cache. Haiku 4.5 only caches a prompt prefix of 4,096 tokens or more, so the first answer of a session usually shows no cache, and later ones do as the conversation grows.
+
+To find out why a call missed the cache, set `LLM_REQUEST_LOG=hashes` in `transactions-agent/.env` (gateway mode only). Every LLM request then logs a line `[llm-request #N]` to `agent.log`. The line has a fingerprint of the tools, the system prompt and each message, and a running fingerprint of the prompt up to each message (`index:role=message/running`). Two requests can share cached tokens only as far as their running fingerprints agree: the first message where they differ is what broke the cache. `LLM_REQUEST_LOG=full` also saves every request body to `.demo-logs/llm-requests/` for a byte-level diff. Those files hold the conversation, customer data included, so keep this to local debugging.
+
+The counts cover the assistant's own calls only, not those of its in-process sub-agents (subscription and spending analysis) or the Savings and Tax agents. The same numbers are logged per turn in `.demo-logs/agent.log` (`[tokens] ...`). The strands and autogen agents don't send usage, so no chips appear with them.
+
 1. Create a copy of `app/public/config.example.js` inside the `app/public/` folder and name it `config.js`. 
 
    

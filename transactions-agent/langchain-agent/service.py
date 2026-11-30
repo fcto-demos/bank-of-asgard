@@ -296,9 +296,34 @@ app = FastAPI(
 )
 
 
+class CallUsage(BaseModel):
+    """One LLM call's token usage, as the model reported it, and what the call produced:
+    the tools it asked for, or (none) the answer."""
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    tools: list[str]
+
+
+class TurnUsage(BaseModel):
+    """Token usage of one chat turn, summed over the Coordinator's own LLM calls, as the
+    model reported it, plus each call on its own. Anthropic semantics: input_tokens
+    excludes the prompt-cache reads and writes, which are counted separately. The
+    in-process sub-agents' and the remote agents' calls are not included."""
+    llm_calls: int
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    calls: list[CallUsage]
+
+
 class TextResponse(BaseModel):
     type: Literal["message"] = "message"
     content: str
+    # Set on a turn's final answer only, so the chat can show what the turn cost.
+    usage: TurnUsage | None = None
 
 
 # Build LLM based on configured provider
@@ -1055,18 +1080,19 @@ def _message_text(content) -> str:
     return str(content)
 
 
-def _log_token_usage(new_messages: list, session_id: str) -> None:
-    """Sum token usage across all LLM calls in one agent turn and log a single line.
+def _turn_usage(new_messages: list) -> TurnUsage | None:
+    """Sum token usage across all LLM calls in one agent turn; None when no call
+    reported any.
 
     Handles both OpenAI (token_usage.prompt_tokens/completion_tokens) and
     Anthropic (usage.input_tokens/output_tokens) response_metadata shapes.
 
     Also surfaces Anthropic's cache_read/cache_creation_input_tokens where present, so
-    prompt-caching hits (see _ANTHROPIC_CACHE_CONTROL) are visible in logs rather than
-    silently zero — a non-zero cache_read means the system prompt + tool schemas + prior
-    turns were served from cache instead of reprocessed at full price.
+    prompt-caching hits (see _ANTHROPIC_CACHE_CONTROL) are visible rather than silently
+    zero — a non-zero cache_read means the system prompt + tool schemas + prior turns
+    were served from Anthropic's prompt cache instead of reprocessed at full price.
     """
-    total_input = total_output = total_cache_read = total_cache_write = calls = 0
+    calls: list[CallUsage] = []
     for msg in new_messages:
         if not isinstance(msg, AIMessage):
             continue
@@ -1074,21 +1100,36 @@ def _log_token_usage(new_messages: list, session_id: str) -> None:
         usage = meta.get("token_usage") or meta.get("usage") or {}
         inp = usage.get("input_tokens") or usage.get("prompt_tokens") or 0
         out = usage.get("output_tokens") or usage.get("completion_tokens") or 0
-        cache_read = usage.get("cache_read_input_tokens") or 0
-        cache_write = usage.get("cache_creation_input_tokens") or 0
         if inp or out:
-            calls += 1
-            total_input += inp
-            total_output += out
-            total_cache_read += cache_read
-            total_cache_write += cache_write
-    if calls:
-        logger.info(
-            "[tokens] session=%s llm_calls=%d input=%d output=%d total=%d "
-            "cache_read=%d cache_write=%d",
-            session_id, calls, total_input, total_output, total_input + total_output,
-            total_cache_read, total_cache_write,
-        )
+            calls.append(CallUsage(
+                input_tokens=inp, output_tokens=out,
+                cache_read_tokens=usage.get("cache_read_input_tokens") or 0,
+                cache_write_tokens=usage.get("cache_creation_input_tokens") or 0,
+                tools=[c["name"] for c in msg.tool_calls],
+            ))
+    if not calls:
+        return None
+    return TurnUsage(
+        llm_calls=len(calls),
+        input_tokens=sum(c.input_tokens for c in calls),
+        output_tokens=sum(c.output_tokens for c in calls),
+        cache_read_tokens=sum(c.cache_read_tokens for c in calls),
+        cache_write_tokens=sum(c.cache_write_tokens for c in calls),
+        calls=calls,
+    )
+
+
+def _log_token_usage(usage: TurnUsage | None, session_id: str) -> None:
+    """One log line per turn with that turn's token usage (see _turn_usage)."""
+    if usage is None:
+        return
+    logger.info(
+        "[tokens] session=%s llm_calls=%d input=%d output=%d total=%d "
+        "cache_read=%d cache_write=%d",
+        session_id, usage.llm_calls, usage.input_tokens, usage.output_tokens,
+        usage.input_tokens + usage.output_tokens,
+        usage.cache_read_tokens, usage.cache_write_tokens,
+    )
 
 
 def _handle_tax_decision(user_input: str, session_context: dict | None) -> bool:
@@ -1168,16 +1209,20 @@ async def run_agent(
             output = _message_text(result["messages"][-1].content)
 
             new_messages = result["messages"][len(messages):]
-            _log_token_usage(new_messages, session_id)
+            usage = _turn_usage(new_messages)
+            _log_token_usage(usage, session_id)
 
-            # Update history with new messages from this turn
-            chat_history.extend(new_messages)
+            # Update history with this turn: the user's message as well as everything the
+            # graph added. Without the user's message the model would see its own past
+            # answers without the questions, and every turn's prompt would differ from the
+            # previous one right after the system prompt, missing the prompt cache.
+            chat_history.extend(result["messages"][len(chat_history):])
 
             for msg in new_messages[:-1]:
                 logger.debug(f"[Agent Step] {msg}")
 
             await websocket.send_json(
-                TextResponse(content=output).model_dump()
+                TextResponse(content=output, usage=usage).model_dump()
             )
         except GraphRecursionError:
             # Only a true runaway gets here (see _RECURSION_LIMIT). The turn's messages are

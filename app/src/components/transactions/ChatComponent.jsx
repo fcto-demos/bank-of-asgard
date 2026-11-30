@@ -34,6 +34,170 @@ const AGENT_WS_URL = environmentConfig.TRANSACTIONS_AGENT_URL || "ws://localhost
  * @property {Record<string, number>} figures
  */
 
+/**
+ * One LLM call of a turn: its usage, and the tools it asked for (none: it wrote the answer).
+ * @typedef {object} CallUsage
+ * @property {number} input_tokens
+ * @property {number} output_tokens
+ * @property {number} cache_read_tokens
+ * @property {number} cache_write_tokens
+ * @property {string[]} tools
+ */
+
+/**
+ * Token usage of one chat turn, summed over the Coordinator's own LLM calls as the model
+ * reported them, plus each call (transactions-agent/langchain-agent/service.py's
+ * TurnUsage). Anthropic semantics: input_tokens excludes the prompt-cache reads and writes.
+ * @typedef {object} TurnUsage
+ * @property {number} llm_calls
+ * @property {number} input_tokens
+ * @property {number} output_tokens
+ * @property {number} cache_read_tokens
+ * @property {number} cache_write_tokens
+ * @property {CallUsage[]} [calls]
+ */
+
+/**
+ * @typedef {object} ChatMessage
+ * @property {"user" | "assistant"} role
+ * @property {string} content
+ * @property {TurnUsage | null} [usage]
+ */
+
+const METRIC_CHIP_SX = {
+  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+  fontSize: "11px",
+  lineHeight: 1.5,
+  color: "text.secondary",
+  bgcolor: "#f0f0f0",
+  borderRadius: "999px",
+  px: 1,
+  py: 0.25,
+  whiteSpace: "nowrap",
+};
+
+const METRIC_CHIP_GOOD_SX = {
+  ...METRIC_CHIP_SX,
+  color: "#1b5e20",
+  bgcolor: "rgba(46, 125, 50, 0.16)",
+};
+
+const METRICS_TITLE =
+  "Token usage reported by the model for this answer. \"in\" is every input token the " +
+  "model read: \"from cache\" (Anthropic's prompt cache, ~0.1x price) + \"written to " +
+  "cache\" (1.25x) + \"uncached\" (1x). Counts the assistant's own LLM calls only, not " +
+  "those of its sub-agents or the Savings and Tax agents.";
+
+const fmt = (/** @type {number} */ n) => n.toLocaleString();
+
+/**
+ * The chips for one set of counts. Anthropic splits input into three disjoint parts
+ * (uncached, written to the prompt cache, read from it), so "in" is their sum: what the
+ * model actually read. The split follows only when caching played a part.
+ * @param {{u: CallUsage | TurnUsage, suffix?: string}} props
+ */
+const UsageChips = ({ u, suffix = "" }) => {
+  const cached = u.cache_read_tokens > 0 || u.cache_write_tokens > 0;
+  const totalIn = u.input_tokens + u.cache_read_tokens + u.cache_write_tokens;
+  return (
+    <>
+      <Box component="span" sx={METRIC_CHIP_SX}>
+        {fmt(totalIn)} in / {fmt(u.output_tokens)} out{suffix}
+      </Box>
+      {u.cache_read_tokens > 0 && (
+        <Box component="span" sx={METRIC_CHIP_GOOD_SX}>
+          {fmt(u.cache_read_tokens)} from cache
+        </Box>
+      )}
+      {u.cache_write_tokens > 0 && (
+        <Box component="span" sx={METRIC_CHIP_SX}>
+          {fmt(u.cache_write_tokens)} written to cache
+        </Box>
+      )}
+      {cached && (
+        <Box component="span" sx={METRIC_CHIP_SX}>
+          {fmt(u.input_tokens)} uncached
+        </Box>
+      )}
+    </>
+  );
+};
+
+const USAGE_SHAPE = {
+  input_tokens: PropTypes.number.isRequired,
+  output_tokens: PropTypes.number.isRequired,
+  cache_read_tokens: PropTypes.number.isRequired,
+  cache_write_tokens: PropTypes.number.isRequired,
+};
+
+UsageChips.propTypes = {
+  u: PropTypes.shape(USAGE_SHAPE).isRequired,
+  suffix: PropTypes.string,
+};
+
+/**
+ * The metrics row under an answer, after the AI Gateway guardrails demo: only values the
+ * model reported, a real 0 shown as 0. A turn with several LLM calls shows the total;
+ * the "N LLM calls" chip opens one line per call, labelled by what the call did.
+ * @param {{usage: TurnUsage}} props
+ */
+const TokenMetrics = ({ usage }) => {
+  const [open, setOpen] = useState(false);
+  const calls = usage.calls ?? [];
+  const multi = calls.length > 1;
+  return (
+    <Box title={METRICS_TITLE} sx={{ mt: 0.5, maxWidth: "85%" }}>
+      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75, alignItems: "center" }}>
+        <UsageChips u={usage} suffix={multi ? " tokens (total)" : " tokens"} />
+        {multi && (
+          <Box
+            component="button"
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            sx={{
+              ...METRIC_CHIP_SX,
+              border: "1px solid #d0d0d0",
+              cursor: "pointer",
+              "&:hover": { bgcolor: "#e6e6e6" },
+            }}
+          >
+            {open ? "▾" : "▸"} {calls.length} LLM calls
+          </Box>
+        )}
+      </Box>
+      {multi && open && (
+        <Box sx={{ mt: 0.5, pl: 1, borderLeft: "2px solid #e0e0e0", display: "grid", gap: 0.5 }}>
+          {calls.map((call, i) => (
+            <Box
+              key={i}
+              sx={{ display: "flex", flexWrap: "wrap", gap: 0.75, alignItems: "center" }}
+            >
+              <Box
+                component="span"
+                sx={{ fontSize: "11px", color: "text.secondary", fontWeight: 600, minWidth: 0 }}
+              >
+                Call {i + 1}: {call.tools.length ? `asked for ${call.tools.join(", ")}` : "wrote the answer"}
+              </Box>
+              <UsageChips u={call} />
+            </Box>
+          ))}
+        </Box>
+      )}
+    </Box>
+  );
+};
+
+TokenMetrics.propTypes = {
+  usage: PropTypes.shape({
+    ...USAGE_SHAPE,
+    llm_calls: PropTypes.number.isRequired,
+    calls: PropTypes.arrayOf(
+      PropTypes.shape({ ...USAGE_SHAPE, tools: PropTypes.arrayOf(PropTypes.string).isRequired })
+    ),
+  }).isRequired,
+};
+
 /** Button labels per step: [confirm, decline]. */
 const TAX_TASK_ACTIONS = {
   filing: ["Sign and file", "Don't file"],
@@ -52,9 +216,7 @@ const ChatComponent = ({
   title = ASSISTANT_TITLE,
   placeholder = "Ask about branches, products, or your account...",
 }) => {
-  const [messages, setMessages] = useState(
-    /** @type {{role: "user" | "assistant", content: string}[]} */ ([])
-  );
+  const [messages, setMessages] = useState(/** @type {ChatMessage[]} */ ([]));
   const [inputValue, setInputValue] = useState("");
   const [isConnected, setIsConnected] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
@@ -125,7 +287,7 @@ const ChatComponent = ({
           setIsTyping(false);
           setMessages((prev) => [
             ...prev,
-            { role: "assistant", content: data.content },
+            { role: "assistant", content: data.content, usage: data.usage ?? null },
           ]);
         }
       } catch (err) {
@@ -261,7 +423,8 @@ const ChatComponent = ({
             key={i}
             sx={{
               display: "flex",
-              justifyContent: msg.role === "user" ? "flex-end" : "flex-start",
+              flexDirection: "column",
+              alignItems: msg.role === "user" ? "flex-end" : "flex-start",
             }}
           >
             <Paper
@@ -322,6 +485,7 @@ const ChatComponent = ({
                 </Box>
               )}
             </Paper>
+            {msg.role === "assistant" && msg.usage && <TokenMetrics usage={msg.usage} />}
           </Box>
         ))}
 

@@ -1,8 +1,11 @@
 import asyncio
+import hashlib
+import itertools
 import json
 import logging
 import os
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -127,6 +130,57 @@ def message_kind(body: bytes | str | None) -> str:
     return "content-blocks"
 
 
+# LLM_REQUEST_LOG — debugging prompt-cache misses. Anthropic's prompt cache matches the
+# exact bytes of the request's prefix (tools -> system -> messages), so a miss means some
+# part of it changed between calls. Off (default) | hashes | full:
+#   hashes  one log line per LLM request: a fingerprint of the tools, the system prompt
+#           and each message, plus a running fingerprint of the prefix up to each message.
+#           Two requests share a cacheable prefix exactly as far as their running
+#           fingerprints agree.
+#   full    the same, and each request body saved as-is to .demo-logs/llm-requests/
+#           (gitignored) for a byte-level diff. The bodies hold the conversation,
+#           customer data included: local debugging only.
+#   Read per request, not at import: the services load .env after importing this module.
+_REQUEST_DIR = Path(__file__).resolve().parents[2] / ".demo-logs" / "llm-requests"
+_request_seq = itertools.count(1)
+
+
+def _fingerprint(value: Any) -> str:
+    """8 hex chars over the value's JSON as parsed (key order kept, compact)."""
+    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()[:8]
+
+
+def log_request_fingerprint(body: bytes | None) -> None:
+    """Log what an LLM request carries, in prompt-cache order (see _REQUEST_LOG)."""
+    mode = os.environ.get("LLM_REQUEST_LOG", "").strip().lower()
+    if mode not in ("hashes", "full") or not body:
+        return
+    seq = next(_request_seq)
+    try:
+        data = json.loads(body)
+    except ValueError:
+        logger.info("[llm-request #%d] %d bytes, not JSON", seq, len(body))
+        return
+    running = hashlib.sha256()
+    parts = []
+    for label, value in (("tools", data.get("tools")), ("system", data.get("system"))):
+        running.update(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+        parts.append(f"{label}={_fingerprint(value)}")
+    messages = data.get("messages") or []
+    for i, msg in enumerate(messages):
+        running.update(json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode())
+        role = (msg.get("role") or "?")[0] if isinstance(msg, dict) else "?"
+        parts.append(f"{i}:{role}={_fingerprint(msg)}/{running.hexdigest()[:8]}")
+    logger.info(
+        "[llm-request #%d] %d bytes, %d messages, top-level keys %s | %s",
+        seq, len(body), len(messages), sorted(data), " ".join(parts),
+    )
+    if mode == "full":
+        _REQUEST_DIR.mkdir(parents=True, exist_ok=True)
+        (_REQUEST_DIR / f"{int(time.time())}-{seq:04d}.json").write_bytes(body)
+
+
 class GatewayBearerAuth(httpx.Auth):
     """httpx auth handler that injects a fresh gateway token on every LLM request."""
 
@@ -148,6 +202,7 @@ class GatewayBearerAuth(httpx.Auth):
         token = await self._manager.get_token()
         request.headers["Authorization"] = f"Bearer {token}"
         request.headers[MESSAGE_KIND_HEADER] = message_kind(request.content)
+        log_request_fingerprint(request.content)
         # The actual LLM call this token authenticates — without this, the trail shows
         # tokens being minted/cached but never makes the real request they were for
         # visible (every chat turn and every sub-agent's own LLM call goes through here).
@@ -183,6 +238,7 @@ class GatewayApiKeyAuth(httpx.Auth):
     async def async_auth_flow(self, request):
         request.headers[self._header_name] = self._api_key
         request.headers[MESSAGE_KIND_HEADER] = message_kind(request.content)
+        log_request_fingerprint(request.content)
         emit_token_event(
             service="transactions-agent", event="llm_call",
             origin="transactions-agent", destination="wso2-gateway",
