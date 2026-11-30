@@ -17,7 +17,7 @@
 
 provider: anthropic
 # For Anthropic direct
-model: claude-haiku-4-5
+model: claude-haiku-5-5
 # Via Bedrock
 # model: eu.anthropic.claude-haiku-4-5-20251001-v1:0
 
