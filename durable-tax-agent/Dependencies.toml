@@ -24,8 +24,7 @@ dependencies = [
 	{org = "ballerina", name = "workflow"},
 	{org = "ballerinai", name = "observe"},
 	{org = "ballerinax", name = "ai.anthropic"},
-	{org = "ballerinax", name = "amp"},
-	{org = "ballerinax", name = "idetraceprovider"}
+	{org = "ballerinax", name = "amp"}
 ]
 modules = [
 	{org = "apiscoach", packageName = "durable_tax_agent", moduleName = "durable_tax_agent"}
@@ -550,17 +549,5 @@ dependencies = [
 ]
 modules = [
 	{org = "ballerinax", packageName = "amp", moduleName = "amp"}
-]
-
-[[package]]
-org = "ballerinax"
-name = "idetraceprovider"
-version = "0.10.0"
-dependencies = [
-	{org = "ballerina", name = "jballerina.java"},
-	{org = "ballerina", name = "observe"}
-]
-modules = [
-	{org = "ballerinax", packageName = "idetraceprovider", moduleName = "idetraceprovider"}
 ]
 
