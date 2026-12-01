@@ -1,0 +1,43 @@
+# Keeps the SHA-pinned GitHub Actions and digest-pinned container images current.
+# Dependabot bumps the SHA/digest and the trailing "# vX.Y.Z" comment together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+
+  - package-ecosystem: docker
+    directories:
+      - /agencies-mcp-server
+      - /transactions-api
+      - /transactions-agent/langchain-agent
+      - /transactions-agent/autogen-agent
+      - /transactions-agent/strands-agent
+    schedule:
+      interval: weekly
+    groups:
+      python-base-image:
+        patterns: ["python"]
+    ignore:
+      # Stay on Python 3.13 (moving to 3.14 is a deliberate change across all
+      # services); digest refreshes for 3.13-slim still come through.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    commit-message:
+      prefix: docker
+
+  - package-ecosystem: docker-compose
+    directory: /otel-collector
+    schedule:
+      interval: weekly
+    groups:
+      otel-collector:
+        patterns: ["*"]
+    commit-message:
+      prefix: docker
