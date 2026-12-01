@@ -51,6 +51,10 @@ AUTH_MODE = setting("AGENT_AUTH_MODE", "apikey").lower()
 JWT_KEY_MANAGER = setting("JWT_KEY_MANAGER")
 JWT_AUDIENCES = setting_list("JWT_AUDIENCES")
 MCP_AUTH = setting("MCP_AUTH", "passthrough").lower()
+# off | jev — screen the agencies MCP server's tool results for prompt injection before the
+# agent reads them (typesafe-jev-mcp-tool-result-screening; the poisoned-result demo).
+MCP_RESULT_SCREENING = setting("MCP_RESULT_SCREENING", "off").lower()
+JEV_RESULT_SCREENING_POLICY = "typesafe-jev-mcp-tool-result-screening"
 API_AUTH = setting("API_AUTH", "passthrough").lower()
 V2_GUARDRAILS = setting_list("V2_GUARDRAILS") or list(CATALOGUE["guardrailOrder"])
 PROXY_LLM_COST = pa.setting_bool("PROXY_LLM_COST", True)
@@ -155,6 +159,8 @@ def settings_errors(parts: list[str]) -> list[str]:
         errors += _llm_settings_errors()
     if "mcp" in parts and MCP_AUTH not in ("passthrough", "mcp-auth"):
         errors.append(f"MCP_AUTH={MCP_AUTH!r} — use 'passthrough' or 'mcp-auth'")
+    if "mcp" in parts and MCP_RESULT_SCREENING not in ("off", "jev"):
+        errors.append(f"MCP_RESULT_SCREENING={MCP_RESULT_SCREENING!r} — use 'off' or 'jev'")
     if "a2a" in parts:
         errors += a2a.settings_errors()
     if "api" in parts and API_AUTH not in ("passthrough", "jwt-auth"):
@@ -213,7 +219,7 @@ def required_policies(part: str) -> set[str]:
             needed.add("set-headers")  # the proxies present the provider's key
         return needed | {p["name"] for p in guardrail_policies()}
     if part == "mcp":
-        return {"mcp-auth"} if MCP_AUTH == "mcp-auth" else set()
+        return {p["name"] for p in mcp_policies()}
     return {"jwt-auth"} if API_AUTH == "jwt-auth" else set()
 
 
@@ -456,7 +462,8 @@ def check(parts: list[str], create_project: bool = False, force: bool = False) -
         print(f"  v2 chain   {', '.join(p['name'] for p in guardrail_policies()) or '(none)'}")
         print(f"  auth       agents -> LLM proxies: {AUTH_MODE}")
     if "mcp" in parts:
-        print(f"  mcp        upstream {AGENCIES_MCP_UPSTREAM} (auth: {MCP_AUTH})")
+        print(f"  mcp        upstream {AGENCIES_MCP_UPSTREAM} (auth: {MCP_AUTH}, "
+              f"result screening: {MCP_RESULT_SCREENING})")
     if "api" in parts:
         print(f"  api        upstream {TRANSACTIONS_API_UPSTREAM} (auth: {API_AUTH})")
     if aiw_parts(parts):
@@ -722,6 +729,24 @@ def mcp_probe(url: str) -> tuple[str, int, Any]:
                     {"Accept": "application/json, text/event-stream"})
 
 
+def mcp_policies() -> list[dict]:
+    """The MCP proxy's policies: token validation first (mcp-auth), then Jev screening of
+    get_agencies results. Jev's key, URL and model come from the gateway's config.toml
+    ([policy_configurations.typesafe_jev_v0]), so the proxy only names the tool and
+    leaves the policy's default questions (injected instructions, task hijack, data
+    exfiltration, action request; each withholds at 0.7). showAssessment puts the
+    flagged questions in the withheld result's _meta, which the agent shows in the chat."""
+    policies = []
+    if MCP_AUTH == "mcp-auth":
+        policies.append({"name": "mcp-auth", "version": "v1", "params": {"issuers": [JWT_KEY_MANAGER]}})
+    if MCP_RESULT_SCREENING == "jev":
+        policies.append({"name": JEV_RESULT_SCREENING_POLICY, "version": "v0", "params": {
+            "tools": [{"name": "get_agencies", "mode": "enforce"}],
+            "showAssessment": True,
+        }})
+    return policies
+
+
 def install_mcp(state: dict) -> None:
     print(f"### MCP proxy {MCP_PROXY['id']} ({MCP_PROXY['context']}) -> {AGENCIES_MCP_UPSTREAM}")
     # The tools as AI Workspace lists them. agencies-mcp-server wants a bearer token, so
@@ -732,9 +757,7 @@ def install_mcp(state: dict) -> None:
                     if status == 200 and isinstance(info, dict) else None)
     if capabilities is None:
         print(f"  (tool list not fetched from the upstream: {status} — expected, it requires a token)")
-    policies = []
-    if MCP_AUTH == "mcp-auth":
-        policies.append({"name": "mcp-auth", "version": "v1", "params": {"issuers": [JWT_KEY_MANAGER]}})
+    policies = mcp_policies()
     pa.upsert("mcp-proxies", {
         "id": MCP_PROXY["id"],
         "displayName": MCP_PROXY["displayName"],

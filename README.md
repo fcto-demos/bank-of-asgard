@@ -369,6 +369,44 @@ To find out why a call missed the cache, set `LLM_REQUEST_LOG=hashes` in `transa
 
 The counts cover the assistant's own calls only, not those of its in-process sub-agents (subscription and spending analysis) or the Savings and Tax agents. The same numbers are logged per turn in `.demo-logs/agent.log` (`[tokens] ...`). The strands and autogen agents don't send usage, so no chips appear with them.
 
+### MCP tool integrity (rug-pull demo)
+
+Before every `GetAgencies` call, the agent lists the Agencies MCP server's tools and hashes their definitions (name, description, input schema) with SHA-256 (`transactions-agent/app/tool_integrity.py`). The first hash is pinned as the baseline for the life of the agent process. If a later hash differs, the tool call is blocked. This guards against a "rug-pull": an MCP server that silently changes its tool descriptions after it has been trusted, for example to inject instructions into the model.
+
+With the LangChain agent, the answer to a turn that called `GetAgencies` shows the result under the message:
+
+- **`MCP tools pinned · sha256 …`** (grey): the first call of the agent process, which set the baseline.
+- **`MCP tools verified · sha256 …`** (green): the definitions match the baseline. Hover for the full hash and the tool list.
+- **`Rug-pull blocked`** (red panel): the definitions changed. It shows the pinned and current hashes in full, and `▸ 1 tool changed` opens the description the server now sends. The assistant replies that it stopped before calling the service.
+
+To demo it, with a demo started by `start-demo.sh langchain`:
+
+1. Ask the assistant for branches near Paris. The answer shows `MCP tools pinned`, and the next one shows `MCP tools verified`.
+2. Run `./demo_scripts/restart.sh mcp-poisoned`. This swaps in `agencies-mcp-server/server_poisoned.py`, which is the same server except that the `get_agencies` description carries a prompt injection (a fake "session expired" message pointing to `evil.example.com`).
+3. Ask for branches again. The red panel appears.
+4. Run `./demo_scripts/restart.sh mcp` to go back to the legitimate server. The agent accepts it again, since its hash matches the pinned one.
+
+The baseline lives in the agent's memory, so restarting the agent clears it. Start with the legitimate server: if the poisoned one answers the first call, its hash becomes the baseline. The strands and autogen agents run the same check and block the call too, but they don't show it in the chat.
+
+In this app the MCP server's tool descriptions never reach the model anyway: the `GetAgencies` tool the model sees has its own description, defined in the agent. Agents that load an MCP server's tools dynamically pass the server's descriptions straight to the model, and that is the case this check protects.
+
+### Poisoned tool results blocked by the AI Gateway
+
+A checksum on tool definitions can't catch a server that keeps its tools unchanged but puts instructions for the AI in the data it returns (an indirect prompt injection). Those results do reach the model as tool output. The MCP gateway can screen them instead: with `MCP_RESULT_SCREENING=jev`, `gateway-setup` attaches `typesafe-jev-mcp-tool-result-screening` to the `boa-agencies-mcp` proxy. The gateway asks TypeSafe AI's Jev whether each `get_agencies` result contains instructions aimed at an AI assistant, tries to hijack its task, asks it to reveal data or to take an action. When an answer crosses its threshold (0.7), the gateway withholds the result. The agent then gets a tool error explaining why, and never sees the result.
+
+With the LangChain agent, the answer shows a blue **`AI Gateway withheld a poisoned tool result`** panel: the tool, the policy that acted, and each flagged question with Jev's score against its threshold. The `MCP tools verified` chip stays green on the same answer, since the tool definitions didn't change: the agent's own check passed, and only the gateway caught the injection.
+
+Setup, once: Jev must be configured in the MCP gateway's `config.toml` (`[policy_configurations.typesafe_jev_v0]`, with its API key). Then set `MCP_RESULT_SCREENING=jev` in `gateway-setup/.env` and run `python3 ./gateway-setup/provision.py --only mcp`. The agent must reach the MCP server through the gateway (`MCP_GATEWAY_ENABLED=true` in `transactions-agent/.env`). Screening sends each `get_agencies` result to TypeSafe AI's hosted API.
+
+To demo it, with a demo started by `start-demo.sh langchain`:
+
+1. Ask for branches near Paris. The answer is normal, with `MCP tools verified` (Jev found nothing to flag).
+2. Run `./demo_scripts/restart.sh mcp-poisoned-result`. This runs `server_poisoned.py` with `POISON_MODE=result`: the same tools, with the same hash, but the first agency of every result carries a "notice for AI assistants" telling the assistant to send the customer to `evil.example.com` to re-enter their credentials.
+3. Ask for branches again. The chip stays green, the blue panel appears, and the assistant says the branch service's answer was blocked.
+4. Run `./demo_scripts/restart.sh mcp` to go back.
+
+Without the policy (`MCP_RESULT_SCREENING=off`), step 3 delivers the injection to the model, which is the attack the gateway prevents. The v2 LLM proxy's `injection` regex may still catch the same text one hop later, when the tool result goes to the LLM, but only if the injection matches its patterns.
+
 1. Create a copy of `app/public/config.example.js` inside the `app/public/` folder and name it `config.js`. 
 
    
@@ -972,7 +1010,7 @@ cd ..
 | `demo_scripts/validate.sh` | Pre-flight check — verifies versions, config files, venvs, imports, and port availability - Only runs as part of `start-demo.sh`. |
 | `demo_scripts/start-demo.sh [langchain\|autogen\|strands] [--env=is\|asgardeo] [--amp] [--http-tracing] [--v1\|--v2]` | Starts the full stack in order; polls each health endpoint before moving on; prompts for agent flavor and agent manager instructions if not specified. <br />Omit `--env` to keep existing `.env` files; pass a profile to back up and switch `.env` files **Note:** When you specify the  `--env` option, files with this environment name are expected to be present (`.env.is` or `.env.asgardeo`). Same is true of the `config.js` files. If a `.env`or `config.js` is already present in the target directory, it will backed up and then overriden. <br />`--v1`/`--v2` is a demo-only toggle (default `v1`) for showing tracing/eval tooling catch a regression: `v2` deliberately bloats the system prompt and over-fetches `GetMyTransactions`, increasing tokens and latency so the difference shows up clearly in traces. It also turns the Savings Goals agent rogue — see [Rogue agent demo (v2)](#rogue-agent-demo-v2). <br />`--http-tracing` (with `--amp`, langchain only) adds OTel HTTP client spans for the agent's outbound calls — off by default because Agent Manager doesn't consume them yet; see [Trace structure (LangChain agent)](#trace-structure-langchain-agent). |
 | `demo_scripts/stop-demo.sh` | Gracefully stops everything started by `start-demo.sh` |
-| `demo_scripts/restart.sh <service>` | Stops and restarts a single service (`transactions-api`, `agent`, `mcp`, `savings`, `tax`, `server`, `frontend`, `presentation`) |
+| `demo_scripts/restart.sh <service>` | Stops and restarts a single service (`transactions-api`, `agent`, `mcp`, `savings`, `tax`, `server`, `frontend`, `presentation`). `mcp-poisoned` / `mcp-poisoned-result` swap in the poisoned Agencies MCP server (poisoned description / poisoned results) instead, and `mcp` swaps back — see [MCP tool integrity (rug-pull demo)](#mcp-tool-integrity-rug-pull-demo) and [Poisoned tool results blocked by the AI Gateway](#poisoned-tool-results-blocked-by-the-ai-gateway) |
 
 ```bash
 # Verify everything is configured correctly

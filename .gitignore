@@ -73,7 +73,7 @@ app/public/config.asgardeo.js
 .demo.context
 .claude/agent-memory/python-security-reviewer/project_transactions_agent_security.md
 .claude/agent-memory/python-security-reviewer/MEMORY.md
-agencies-mcp-server/server_poisoned.py
+#agencies-mcp-server/server_poisoned.py
 docs/Migration to Agentic Platform.md
 temporal.db*
 .claude/

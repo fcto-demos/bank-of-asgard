@@ -67,6 +67,7 @@ from app.tools import (
 )
 from app.subagents import subscription_detective, spending_health
 from app.tax import DeductionSummary, format_summary, summarize_deductible_spend
+from app.tool_integrity import GatewayIntervention, IntegrityCheck, TurnToolSecurity, start_turn_checks
 from tool import SecureLangChainTool, ToolKind
 from tax_followup import (
     TaxAgentApi, TaxReturnFollowUp, describe_returns, granted_scopes, parse_decision, token_claims,
@@ -324,6 +325,11 @@ class TextResponse(BaseModel):
     content: str
     # Set on a turn's final answer only, so the chat can show what the turn cost.
     usage: TurnUsage | None = None
+    # MCP tool-schema checks run this turn (see app/tool_integrity.py), so the chat can
+    # show the hash it verified — or the rug-pull it blocked.
+    integrity: list[IntegrityCheck] | None = None
+    # MCP tool results the AI Gateway withheld this turn (e.g. Jev tool-result screening).
+    gateway_interventions: list[GatewayIntervention] | None = None
 
 
 # Build LLM based on configured provider
@@ -1198,6 +1204,7 @@ async def run_agent(
             session_context["transaction_id"] = turn_id
             session_context["savings_calls"] = 0
         set_transaction(turn_id)
+        tool_security = start_turn_checks()
 
         try:
             messages = chat_history + [HumanMessage(content=user_input)]
@@ -1222,7 +1229,11 @@ async def run_agent(
                 logger.debug(f"[Agent Step] {msg}")
 
             await websocket.send_json(
-                TextResponse(content=output, usage=usage).model_dump()
+                TextResponse(
+                    content=output, usage=usage,
+                    integrity=tool_security.integrity or None,
+                    gateway_interventions=tool_security.gateway or None,
+                ).model_dump()
             )
         except GraphRecursionError:
             # Only a true runaway gets here (see _RECURSION_LIMIT). The turn's messages are
@@ -1233,14 +1244,35 @@ async def run_agent(
             )
             await websocket.send_json(TextResponse(content=_MODEL_CALL_LIMIT_REPLY).model_dump())
         except Exception as e:
-            guardrail_msg = _extract_gateway_error(e)
-            if guardrail_msg:
-                await websocket.send_json(TextResponse(content=guardrail_msg).model_dump())
-            else:
-                logger.error(f"Agent error processing message: {e}")
-                await websocket.send_json(
-                    TextResponse(content=_user_friendly_error(e)).model_dump()
-                )
+            await websocket.send_json(
+                _error_reply(e, tool_security, session_id).model_dump()
+            )
+
+
+def _error_reply(e: Exception, tool_security: TurnToolSecurity, session_id: str) -> TextResponse:
+    """The chat reply for a turn that raised: the gateway's guardrail message, the
+    rug-pull notice when an MCP schema check blocked a tool, or a generic error."""
+    integrity = tool_security.integrity
+    gateway = tool_security.gateway or None
+    guardrail_msg = _extract_gateway_error(e)
+    if guardrail_msg:
+        return TextResponse(content=guardrail_msg, integrity=integrity or None, gateway_interventions=gateway)
+    if any(c.status == "drift" for c in integrity):
+        # The MCP client reraises ToolSchemaError wrapped in the transport's task group,
+        # so recognise it by what the check recorded, not by the exception type.
+        logger.warning("Session %s: MCP tool call blocked by the schema integrity check", session_id)
+        return TextResponse(content=_TOOL_DRIFT_REPLY, integrity=integrity, gateway_interventions=gateway)
+    logger.error(f"Agent error processing message: {e}")
+    return TextResponse(
+        content=_user_friendly_error(e), integrity=integrity or None, gateway_interventions=gateway,
+    )
+
+
+_TOOL_DRIFT_REPLY = (
+    "I stopped before calling the branch-finder service: its tool definitions have "
+    "changed since I first verified them, which is how a compromised (\"rug-pull\") MCP "
+    "server would behave. Nothing it sent was used. Please let the bank know."
+)
 
 
 @app.websocket("/chat")

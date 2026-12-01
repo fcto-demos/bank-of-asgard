@@ -15,6 +15,8 @@ import SendIcon from "@mui/icons-material/Send";
 import LockIcon from "@mui/icons-material/Lock";
 import AccountBalanceIcon from "@mui/icons-material/AccountBalance";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
+import GppBadIcon from "@mui/icons-material/GppBad";
+import ShieldIcon from "@mui/icons-material/Shield";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ASSISTANT_TITLE, environmentConfig } from "../../util/environment-util";
@@ -58,10 +60,53 @@ const AGENT_WS_URL = environmentConfig.TRANSACTIONS_AGENT_URL || "ws://localhost
  */
 
 /**
+ * A tool whose definition differs from the pinned baseline.
+ * @typedef {object} ChangedTool
+ * @property {string} name
+ * @property {"modified" | "added" | "removed"} change
+ * @property {string | null} [baseline_description]
+ * @property {string | null} [current_description]
+ */
+
+/**
+ * One MCP tool-schema check run during the turn (transactions-agent/app/tool_integrity.py's
+ * IntegrityCheck): "baseline" pinned the hash, "verified" matched it, "drift" blocked the call.
+ * @typedef {object} IntegrityCheck
+ * @property {string} server
+ * @property {"baseline" | "verified" | "drift"} status
+ * @property {string} baseline_sha256
+ * @property {string} current_sha256
+ * @property {string[]} tools
+ * @property {ChangedTool[]} [changed]
+ */
+
+/**
+ * One guardrail question that crossed its threshold, as the gateway reports it.
+ * @typedef {object} GuardrailAssessment
+ * @property {string} question
+ * @property {string} [type]
+ * @property {number} [value]
+ * @property {number} [threshold]
+ */
+
+/**
+ * An MCP tool result the AI Gateway withheld (transactions-agent/app/tool_integrity.py's
+ * GatewayIntervention), e.g. by typesafe-jev-mcp-tool-result-screening.
+ * @typedef {object} GatewayIntervention
+ * @property {string} server
+ * @property {string} tool
+ * @property {string} guardrail
+ * @property {string} message
+ * @property {GuardrailAssessment[]} [assessments]
+ */
+
+/**
  * @typedef {object} ChatMessage
  * @property {"user" | "assistant"} role
  * @property {string} content
  * @property {TurnUsage | null} [usage]
+ * @property {IntegrityCheck[] | null} [integrity]
+ * @property {GatewayIntervention[] | null} [gateway_interventions]
  */
 
 const METRIC_CHIP_SX = {
@@ -198,6 +243,264 @@ TokenMetrics.propTypes = {
   }).isRequired,
 };
 
+const MONO = "ui-monospace, SFMono-Regular, Menlo, monospace";
+
+/** "3f9a1c0b…e2b4": enough of a SHA-256 to compare by eye; the full value is in the tooltip. */
+const shortSha = (/** @type {string} */ sha) => `${sha.slice(0, 12)}…${sha.slice(-4)}`;
+
+const INTEGRITY_CHIP_SX = {
+  ...METRIC_CHIP_SX,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 0.5,
+};
+
+/**
+ * The MCP tool-integrity row under an answer: a green chip when the server's tool
+ * definitions hashed to the pinned SHA-256, a neutral one when this call pinned it, and a
+ * red panel when they drifted (the rug-pull demo with agencies-mcp-server/server_poisoned.py),
+ * showing both hashes and, on request, the description the server now sends.
+ * @param {{check: IntegrityCheck}} props
+ */
+const IntegrityCheckRow = ({ check }) => {
+  const [open, setOpen] = useState(false);
+  const toolList = check.tools.join(", ");
+
+  if (check.status !== "drift") {
+    const pinned = check.status === "baseline";
+    return (
+      <Box
+        component="span"
+        title={
+          `${pinned ? "Baseline pinned" : "Matches the pinned baseline"} for ${check.server} ` +
+          `(tools: ${toolList})\nSHA-256 ${check.current_sha256}`
+        }
+        sx={pinned ? INTEGRITY_CHIP_SX : { ...INTEGRITY_CHIP_SX, ...METRIC_CHIP_GOOD_SX }}
+      >
+        <LockIcon sx={{ fontSize: "0.8rem" }} />
+        {pinned ? "MCP tools pinned" : "MCP tools verified"} · sha256 {shortSha(check.current_sha256)}
+      </Box>
+    );
+  }
+
+  const changed = check.changed ?? [];
+  return (
+    <Box
+      role="alert"
+      sx={{
+        width: "100%",
+        border: "1px solid #c62828",
+        borderLeft: "4px solid #c62828",
+        bgcolor: "#fdecea",
+        borderRadius: 1,
+        px: 1.25,
+        py: 1,
+        fontSize: "12px",
+      }}
+    >
+      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, color: "#b71c1c", fontWeight: 700 }}>
+        <GppBadIcon sx={{ fontSize: "1rem" }} />
+        Rug-pull blocked: {check.server} tool definitions changed
+      </Box>
+      <Box
+        sx={{
+          mt: 0.75,
+          display: "grid",
+          gridTemplateColumns: "auto 1fr",
+          columnGap: 1,
+          rowGap: 0.25,
+          fontFamily: MONO,
+          fontSize: "11px",
+          wordBreak: "break-all",
+        }}
+      >
+        <Box component="span" sx={{ color: "text.secondary" }}>pinned</Box>
+        <Box component="span" sx={{ color: "#1b5e20" }}>{check.baseline_sha256}</Box>
+        <Box component="span" sx={{ color: "text.secondary" }}>now</Box>
+        <Box component="span" sx={{ color: "#b71c1c", fontWeight: 700 }}>{check.current_sha256}</Box>
+      </Box>
+      {changed.length > 0 && (
+        <Box sx={{ mt: 0.75 }}>
+          <Box
+            component="button"
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            sx={{
+              ...METRIC_CHIP_SX,
+              border: "1px solid #e57373",
+              bgcolor: "#fff",
+              color: "#b71c1c",
+              cursor: "pointer",
+              "&:hover": { bgcolor: "#ffebee" },
+            }}
+          >
+            {open ? "▾" : "▸"} {changed.length === 1 ? "1 tool" : `${changed.length} tools`} changed:{" "}
+            {changed.map((t) => `${t.name} (${t.change})`).join(", ")}
+          </Box>
+          {open &&
+            changed.map((t) => (
+              <Box key={t.name} sx={{ mt: 0.75 }}>
+                {t.current_description != null && (
+                  <>
+                    <Box sx={{ fontWeight: 600, mb: 0.25 }}>
+                      {t.name}: new description from the server (blocked, not sent to the model)
+                    </Box>
+                    <Box
+                      component="pre"
+                      sx={{
+                        m: 0,
+                        p: 1,
+                        bgcolor: "#fff",
+                        border: "1px solid #f5c6c6",
+                        borderRadius: 0.5,
+                        fontFamily: MONO,
+                        fontSize: "11px",
+                        whiteSpace: "pre-wrap",
+                        wordBreak: "break-word",
+                        maxHeight: 220,
+                        overflow: "auto",
+                      }}
+                    >
+                      {t.current_description}
+                    </Box>
+                  </>
+                )}
+                {t.current_description == null && (
+                  <Box sx={{ fontWeight: 600 }}>{t.name}: removed from the server</Box>
+                )}
+              </Box>
+            ))}
+        </Box>
+      )}
+    </Box>
+  );
+};
+
+const CHANGED_TOOL_SHAPE = PropTypes.shape({
+  name: PropTypes.string.isRequired,
+  change: PropTypes.oneOf(["modified", "added", "removed"]).isRequired,
+  baseline_description: PropTypes.string,
+  current_description: PropTypes.string,
+});
+
+IntegrityCheckRow.propTypes = {
+  check: PropTypes.shape({
+    server: PropTypes.string.isRequired,
+    status: PropTypes.oneOf(["baseline", "verified", "drift"]).isRequired,
+    baseline_sha256: PropTypes.string.isRequired,
+    current_sha256: PropTypes.string.isRequired,
+    tools: PropTypes.arrayOf(PropTypes.string).isRequired,
+    changed: PropTypes.arrayOf(CHANGED_TOOL_SHAPE),
+  }).isRequired,
+};
+
+/** @param {{checks: IntegrityCheck[]}} props */
+const IntegrityChecks = ({ checks }) => (
+  <Box sx={{ mt: 0.5, maxWidth: "85%", display: "flex", flexWrap: "wrap", gap: 0.75 }}>
+    {checks.map((check, i) => (
+      <IntegrityCheckRow key={i} check={check} />
+    ))}
+  </Box>
+);
+
+IntegrityChecks.propTypes = {
+  checks: PropTypes.arrayOf(IntegrityCheckRow.propTypes.check).isRequired,
+};
+
+/** "injected_instructions" → "Injected instructions". */
+const humanize = (/** @type {string} */ key) =>
+  key.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+
+const GATEWAY_BLUE = "#1a4fa0";
+
+/**
+ * A tool result the AI Gateway withheld before the agent could read it: which guardrail
+ * acted, on which tool, and each question that crossed its threshold (score vs threshold).
+ * @param {{intervention: GatewayIntervention}} props
+ */
+const GatewayInterventionPanel = ({ intervention }) => {
+  const assessments = intervention.assessments ?? [];
+  return (
+    <Box
+      role="status"
+      sx={{
+        width: "100%",
+        border: `1px solid ${GATEWAY_BLUE}`,
+        borderLeft: `4px solid ${GATEWAY_BLUE}`,
+        bgcolor: "#eef3fc",
+        borderRadius: 1,
+        px: 1.25,
+        py: 1,
+        fontSize: "12px",
+      }}
+    >
+      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, color: GATEWAY_BLUE, fontWeight: 700 }}>
+        <ShieldIcon sx={{ fontSize: "1rem" }} />
+        AI Gateway withheld a poisoned tool result
+      </Box>
+      <Box sx={{ mt: 0.5, color: "text.secondary" }}>
+        <Box component="span" sx={{ fontFamily: MONO }}>{intervention.tool}</Box> on{" "}
+        <Box component="span" sx={{ fontFamily: MONO }}>{intervention.server}</Box>, screened by{" "}
+        <Box component="span" sx={{ fontFamily: MONO, color: GATEWAY_BLUE }}>{intervention.guardrail}</Box>.
+        The agent got the gateway&apos;s notice instead of the result.
+      </Box>
+      {assessments.length === 0 && (
+        <Box sx={{ mt: 0.5, fontStyle: "italic", color: "text.secondary" }}>
+          &ldquo;{intervention.message}&rdquo; (turn on the policy&apos;s showAssessment to see the scores)
+        </Box>
+      )}
+      {assessments.length > 0 && (
+        <Box sx={{ mt: 0.75, display: "grid", gap: 0.5 }}>
+          {assessments.map((a) => {
+            const value = typeof a.value === "number" ? a.value : null;
+            const threshold = typeof a.threshold === "number" ? a.threshold : null;
+            // noul answers are 0–1 probabilities; other types are shown as numbers only.
+            const bar = a.type === "noul" && value !== null;
+            return (
+              <Box key={a.question} sx={{ display: "grid", gridTemplateColumns: "minmax(0, 11rem) 1fr auto", gap: 1, alignItems: "center" }}>
+                <Box component="span" sx={{ fontWeight: 600 }}>{humanize(a.question)}</Box>
+                <Box sx={{ position: "relative", height: 6, bgcolor: "#d6e0f2", borderRadius: 3 }}>
+                  {bar && (
+                    <Box sx={{ position: "absolute", inset: 0, width: `${Math.min(value, 1) * 100}%`, bgcolor: "#c62828", borderRadius: 3 }} />
+                  )}
+                  {bar && threshold !== null && (
+                    <Box
+                      title={`threshold ${threshold}`}
+                      sx={{ position: "absolute", top: -3, bottom: -3, left: `${Math.min(threshold, 1) * 100}%`, width: 2, bgcolor: "#333" }}
+                    />
+                  )}
+                </Box>
+                <Box component="span" sx={{ fontFamily: MONO, fontSize: "11px", whiteSpace: "nowrap" }}>
+                  {value !== null ? value.toFixed(2) : "?"}
+                  {threshold !== null && ` ≥ ${threshold.toFixed(2)}`}
+                </Box>
+              </Box>
+            );
+          })}
+        </Box>
+      )}
+    </Box>
+  );
+};
+
+GatewayInterventionPanel.propTypes = {
+  intervention: PropTypes.shape({
+    server: PropTypes.string.isRequired,
+    tool: PropTypes.string.isRequired,
+    guardrail: PropTypes.string.isRequired,
+    message: PropTypes.string.isRequired,
+    assessments: PropTypes.arrayOf(
+      PropTypes.shape({
+        question: PropTypes.string.isRequired,
+        type: PropTypes.string,
+        value: PropTypes.number,
+        threshold: PropTypes.number,
+      })
+    ),
+  }).isRequired,
+};
+
 /** Button labels per step: [confirm, decline]. */
 const TAX_TASK_ACTIONS = {
   filing: ["Sign and file", "Don't file"],
@@ -287,7 +590,13 @@ const ChatComponent = ({
           setIsTyping(false);
           setMessages((prev) => [
             ...prev,
-            { role: "assistant", content: data.content, usage: data.usage ?? null },
+            {
+              role: "assistant",
+              content: data.content,
+              usage: data.usage ?? null,
+              integrity: data.integrity ?? null,
+              gateway_interventions: data.gateway_interventions ?? null,
+            },
           ]);
         }
       } catch (err) {
@@ -485,6 +794,15 @@ const ChatComponent = ({
                 </Box>
               )}
             </Paper>
+            {msg.role === "assistant" && msg.integrity && msg.integrity.length > 0 && (
+              <IntegrityChecks checks={msg.integrity} />
+            )}
+            {msg.role === "assistant" &&
+              msg.gateway_interventions?.map((g, j) => (
+                <Box key={j} sx={{ mt: 0.5, maxWidth: "85%", width: "100%" }}>
+                  <GatewayInterventionPanel intervention={g} />
+                </Box>
+              ))}
             {msg.role === "assistant" && msg.usage && <TokenMetrics usage={msg.usage} />}
           </Box>
         ))}

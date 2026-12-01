@@ -458,7 +458,10 @@ if $TAX_ENABLED; then
          export BAL_CONFIG_VAR_BALLERINA_OBSERVE_TRACINGENABLED=true BAL_CONFIG_VAR_BALLERINA_OBSERVE_TRACINGPROVIDER=amp
          OBSERVABILITY_FLAG="--observability-included"
      fi
-     cd "$TAX_DIR" && exec bal run $OBSERVABILITY_FLAG > "$LOG_DIR/tax.log" 2>&1) &
+     # --sticky: use the versions in Dependencies.toml, not the newest patch on Central —
+     # ballerina/ai 1.17.1 broke loading ballerina/workflow 1.0.4 ("failed to load the
+     # module ... from its BIR due to: unexpected type: other").
+     cd "$TAX_DIR" && exec bal run --sticky $OBSERVABILITY_FLAG > "$LOG_DIR/tax.log" 2>&1) &
     TAX_PID=$!
     echo "tax:$TAX_PID" >> "$PID_FILE"
 

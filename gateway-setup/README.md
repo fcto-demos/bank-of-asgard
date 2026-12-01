@@ -64,13 +64,14 @@ The installer configures resources. It does not build gateway images or edit gat
 |---|---|
 | Always (LLM) | `api-key-auth` (apikey mode) or `jwt-auth` (oauth mode); `llm-cost` (unless you reuse a provider) |
 | v2 guardrails | `content-length-guardrail`, `regex-guardrail`, `semantic-prompt-guard`, `azure-content-safety-content-moderation` and/or `aws-bedrock-guardrail`, `pii-masking-regex` |
-| Optional | `mcp-auth` (`MCP_AUTH=mcp-auth`), `jwt-auth` (`API_AUTH=jwt-auth`) |
+| Optional | `mcp-auth` (`MCP_AUTH=mcp-auth`), `jwt-auth` (`API_AUTH=jwt-auth`), `typesafe-jev-mcp-tool-result-screening` (`MCP_RESULT_SCREENING=jev`) |
 
 **3. Gateway `config.toml` settings,** depending on what you enable:
 
 - `topic`: an embedding provider (`embedding_provider*` settings, and its API key in the gateway's environment).
 - `content-safety`: either `azurecontentsafety_endpoint` / `azurecontentsafety_key`, or `awsbedrock_guardrail_*` (region, guardrail id and version, credentials).
 - oauth mode, `mcp-auth` or `jwt-auth`: a `[[policy_configurations.jwtauth_v1.keymanagers]]` entry for your identity provider. Its `name` goes into `JWT_KEY_MANAGER`.
+- `MCP_RESULT_SCREENING=jev`: a `[policy_configurations.typesafe_jev_v0]` section in the MCP gateway's `config.toml` with your TypeSafe AI `api_key` (and `base_url` / `model` if you override them). The proxy itself only names the tool (`get_agencies`) and keeps the policy's default questions, in enforce mode with `showAssessment` on. It's the poisoned-result demo: see "Poisoned tool results blocked by the AI Gateway" in the main README.
 
 Leave a guardrail out of `V2_GUARDRAILS` if your gateway lacks its setting. Some policies, attached without their settings, make the gateway fail every request on that route.
 

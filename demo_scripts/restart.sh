@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # restart.sh — stop and restart a single Bank of Asgard service
 # Usage: ./demo_scripts/restart.sh <service>
-# Services: transactions-api | agent | mcp | savings | tax | server | frontend | presentation
+# Services: transactions-api | agent | mcp | mcp-poisoned | mcp-poisoned-result | savings | tax | server | frontend | presentation
 #           (tax = the durable tax agent, durable-tax-agent/)
 
 set -euo pipefail
@@ -40,11 +40,14 @@ show_help() {
     echo ""
     echo -e "${BOLD}Usage:${NC} ./demo_scripts/restart.sh <service>"
     echo ""
-    echo -e "  ${BOLD}service${NC}   transactions-api | agent | mcp | savings | tax | server | frontend | presentation"
+    echo -e "  ${BOLD}service${NC}   transactions-api | agent | mcp | mcp-poisoned | mcp-poisoned-result | savings | tax | server | frontend | presentation"
+    echo -e "            (mcp-poisoned = agencies server with a poisoned tool description, for the rug-pull demo;"
+    echo -e "             mcp-poisoned-result = same tools, poisoned results, for the gateway screening demo)"
     echo ""
     echo -e "${BOLD}Examples:${NC}"
     echo "  ./demo_scripts/restart.sh agent"
     echo "  ./demo_scripts/restart.sh mcp"
+    echo "  ./demo_scripts/restart.sh mcp-poisoned"
     echo "  ./demo_scripts/restart.sh savings"
     echo "  ./demo_scripts/restart.sh transactions-api"
     echo ""
@@ -226,15 +229,25 @@ case "$SERVICE" in
         LOG_FILE="$LOG_DIR/agent.log"
         ;;
 
-    mcp)
-        section "Restarting agencies-mcp-server (port $PORT_MCP)"
+    mcp|mcp-poisoned|mcp-poisoned-result)
+        # mcp-poisoned / mcp-poisoned-result swap in server_poisoned.py: the rug-pull demo
+        # (injected tool description) / the gateway demo (injected tool result). "mcp" swaps back.
+        MCP_SCRIPT="server.py"
+        POISON_MODE=""
+        case "$SERVICE" in
+            mcp-poisoned)        MCP_SCRIPT="server_poisoned.py"; POISON_MODE="description" ;;
+            mcp-poisoned-result) MCP_SCRIPT="server_poisoned.py"; POISON_MODE="result" ;;
+        esac
+        export POISON_MODE
+        section "Restarting agencies-mcp-server (port $PORT_MCP) — $MCP_SCRIPT${POISON_MODE:+ (POISON_MODE=$POISON_MODE)}"
         stop_service "mcp"
         free_port $PORT_MCP
         MCP_PY="$ROOT/agencies-mcp-server/venv/bin/python"
         MCP_ENV="$ROOT/agencies-mcp-server/.env"
         [[ -f "$MCP_PY" ]]  || die "agencies-mcp-server venv not found"
         [[ -f "$MCP_ENV" ]] || die "agencies-mcp-server/.env not found"
-        (set +u; set -a; source "$MCP_ENV"; set +a; set -u; cd "$ROOT/agencies-mcp-server" && "$MCP_PY" server.py \
+        [[ -f "$ROOT/agencies-mcp-server/$MCP_SCRIPT" ]] || die "agencies-mcp-server/$MCP_SCRIPT not found"
+        (set +u; set -a; source "$MCP_ENV"; set +a; set -u; cd "$ROOT/agencies-mcp-server" && "$MCP_PY" "$MCP_SCRIPT" \
             > "$LOG_DIR/mcp.log" 2>&1) &
         register_pid "mcp" "$!"
         check_launched "$!" "agencies-mcp-server"
@@ -314,7 +327,8 @@ case "$SERVICE" in
              export BAL_CONFIG_VAR_BALLERINA_OBSERVE_TRACINGENABLED=true BAL_CONFIG_VAR_BALLERINA_OBSERVE_TRACINGPROVIDER=amp
              OBSERVABILITY_FLAG="--observability-included"
          fi
-         cd "$TAX_DIR" && exec bal run $OBSERVABILITY_FLAG > "$LOG_DIR/tax.log" 2>&1) &
+         # --sticky: pinned Dependencies.toml versions, as in start-demo.sh.
+         cd "$TAX_DIR" && exec bal run --sticky $OBSERVABILITY_FLAG > "$LOG_DIR/tax.log" 2>&1) &
         TAX_PID=$!
         register_pid "tax" "$TAX_PID"
         # bal run compiles first: wait up to 5 minutes, but stop as soon as it exits.
