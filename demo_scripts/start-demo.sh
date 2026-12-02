@@ -61,6 +61,10 @@ show_help() {
     echo "                     and turns the Savings Goals agent rogue: it never proposes a goal"
     echo "                     and keeps asking for more information, and the Coordinator keeps"
     echo "                     re-calling it. Capped by DEMO_MAX_ITERATIONS (default 5)."
+    echo "  --no-public-routes Don't switch on the cluster's public routes (Agencies MCP and"
+    echo "                     Savings agent, boa-agents Helm release). By default they're"
+    echo "                     switched on once the demo is up, and stop-demo.sh switches them"
+    echo "                     off. Skipped with a warning if the cluster can't be reached."
     echo "  --help             Show this help and exit"
     echo ""
     echo -e "${BOLD}Examples:${NC}"
@@ -77,9 +81,11 @@ HTTP_TRACING=false
 AGENT_ARG=""
 ENV_PROFILE=""
 DEMO_VERSION="v1"
+PUBLIC_ROUTES=true
 for arg in "$@"; do
     case "$arg" in
         --amp)          USE_AMP=true ;;
+        --no-public-routes) PUBLIC_ROUTES=false ;;
         --http-tracing) HTTP_TRACING=true ;;
         --env=is)       ENV_PROFILE="is" ;;
         --env=asgardeo) ENV_PROFILE="asgardeo" ;;
@@ -535,6 +541,27 @@ wait_for_http "http://localhost:$PORT_SLIDES/token-flow.html" "presentation"
 # ── Remove error trap now that everything is up ───────────────────────────────
 trap - ERR INT TERM
 
+# ── Cluster public routes (last, so a failed start never opens them) ──────────
+# The Agencies MCP server and Savings agent deployed with helm/boa-agents are public only
+# while a demo runs: on here, off in stop-demo.sh. public-routes.sh checks the current
+# state first and changes nothing when the routes are already on. Never fatal: the local
+# demo doesn't depend on the cluster.
+section "Cluster public routes (Agencies MCP + Savings agent)"
+PUBLIC_ROUTES_STATE="skipped (--no-public-routes)"
+if $PUBLIC_ROUTES; then
+    if routes_out=$("$SCRIPT_DIR/public-routes.sh" on 2>&1); then
+        echo "$routes_out" | sed 's/^/     /'
+        ok "Public routes on — stop-demo.sh switches them off"
+        PUBLIC_ROUTES_STATE="on"
+    else
+        warn "Public routes not switched on (the local demo runs anyway):"
+        echo "$routes_out" | sed 's/^/     /'
+        PUBLIC_ROUTES_STATE="not switched on — see above"
+    fi
+else
+    info "Skipped (--no-public-routes)"
+fi
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo ""
 echo "────────────────────────────────────────"
@@ -556,6 +583,7 @@ echo -e "  ${BOLD}IDP environment${NC}      ${ENV_PROFILE:-existing}"
 [[ "$AGENT" == "strands-agent" ]] && echo -e "  ${BOLD}AWS branding${NC}         enabled" || echo -e "  ${BOLD}AWS branding${NC}         disabled"
 $USE_AMP && echo -e "  ${BOLD}AMP instrumentation${NC}  enabled" || true
 echo -e "  ${BOLD}Demo version${NC}         $DEMO_VERSION"
+echo -e "  ${BOLD}Cluster public routes${NC} $PUBLIC_ROUTES_STATE"
 echo ""
 echo -e "  Logs:"
 echo -e "    ${BLUE}$LOG_DIR/transactions-api.log${NC}"

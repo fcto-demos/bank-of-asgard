@@ -214,6 +214,8 @@ To expose the services only during demos, give each an `httpRoute` with `enabled
 ./demo_scripts/public-routes.sh status
 ```
 
+`demo_scripts/start-demo.sh` switches them on once the local demo is up (`--no-public-routes` skips that), and `demo_scripts/stop-demo.sh` switches them off. Both only warn if the cluster can't be reached. The script checks the current state first and does nothing when the routes are already as requested.
+
 The script runs `helm upgrade --reuse-values` and changes only `<component>.httpRoute.enabled`, so the rest of the release, including `llmConfig`, stays as it is and no pod restarts. A later normal `helm upgrade -f values.local.yaml` puts the routes back to what that file says (off). `a2aPublicUrl` doesn't change with the route, so while the Savings route is off, the card still advertises the public URL. Callers behind the AI Gateway's agent proxy don't notice, because the proxy rewrites those URLs.
 
 Check that the Gateway accepted it with `kubectl -n boa get httproute savings-goals-agent -o yaml` (`Accepted` and `ResolvedRefs` both `True`). Only `/health` and the Agent Card are public; every other path still needs a bearer token or the inbound API key. `corsAllowOrigins` allows `GET` only, so a browser on that origin can read the card but can't call the agent.

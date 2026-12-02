@@ -10,6 +10,11 @@
 # every other value (including the llm_config.yaml loaded at install) stays as it is, no
 # pod restarts, and the in-cluster addresses keep working either way.
 #
+# Only routes not already in the requested state are changed; with nothing to change, no
+# helm upgrade runs. start-demo.sh switches the routes on and stop-demo.sh switches them
+# off. Exit codes: 0 done, 1 release missing, 2 usage, 3 kubectl/helm missing or cluster
+# unreachable (checked with a 5 s timeout).
+#
 # Overrides: RELEASE (default boa-agents), NAMESPACE (default boa).
 
 set -euo pipefail
@@ -60,14 +65,46 @@ status_one() {
   echo "  in-cluster: http://$route.$NAMESPACE.svc.cluster.local:$port$path"
 }
 
-set_routes() {
-  local enabled="$1"; shift
-  local t key route port path sets=()
+# Fail fast (5 s) when the tools are missing or the cluster can't be reached, instead of
+# letting helm hang: start-demo.sh / stop-demo.sh call this and must not stall on it.
+require_cluster() {
+  local tool
+  for tool in kubectl helm python3; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "$tool not found." >&2; exit 3; }
+  done
+  if ! kubectl --request-timeout=5s -n "$NAMESPACE" get httproute -o name >/dev/null 2>&1; then
+    echo "Can't reach namespace '$NAMESPACE' on kube context '$(kubectl config current-context 2>/dev/null || echo none)'." >&2
+    exit 3
+  fi
   if ! helm status "$RELEASE" -n "$NAMESPACE" >/dev/null 2>&1; then
     echo "Helm release '$RELEASE' not found in namespace '$NAMESPACE'." >&2
     exit 1
   fi
+}
+
+is_on() {
+  local key route port path
+  read -r key route port path <<<"$(component "$1")"
+  kubectl --request-timeout=5s -n "$NAMESPACE" get httproute "$route" >/dev/null 2>&1
+}
+
+set_routes() {
+  local enabled="$1"; shift
+  local t key route port path sets=() todo=()
+  require_cluster
+  # Only touch the routes that aren't already in the requested state: no helm upgrade (and
+  # no new release revision) when there is nothing to change.
   for t in "$@"; do
+    if is_on "$t"; then [[ "$enabled" == false ]] && todo+=("$t")
+    else [[ "$enabled" == true ]] && todo+=("$t")
+    fi
+  done
+  if [[ ${#todo[@]} -eq 0 ]]; then
+    echo "Already $([[ "$enabled" == true ]] && echo on || echo off) — nothing to change."
+    for t in "$@"; do status_one "$t"; done
+    return 0
+  fi
+  for t in "${todo[@]}"; do
     read -r key route port path <<<"$(component "$t")"
     if [[ "$enabled" == true && -z "$(route_hosts "$key")" ]]; then
       echo "The release has no $key.httpRoute hostnames. Set parentRefs and hostnames" >&2
@@ -80,7 +117,7 @@ set_routes() {
     --wait --timeout 2m >/dev/null
   if [[ "$enabled" == true ]]; then
     # Give the gateway a moment to program the routes before reporting.
-    for t in "$@"; do
+    for t in "${todo[@]}"; do
       read -r key route port path <<<"$(component "$t")"
       for _ in $(seq 1 15); do
         [[ -n "$(accepted "$route")" ]] && break
@@ -101,6 +138,6 @@ esac
 case "$action" in
   on)     set_routes true "${targets[@]}" ;;
   off)    set_routes false "${targets[@]}" ;;
-  status) for t in "${targets[@]}"; do status_one "$t"; done ;;
+  status) require_cluster; for t in "${targets[@]}"; do status_one "$t"; done ;;
   *)      usage ;;
 esac
