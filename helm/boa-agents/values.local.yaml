@@ -1,0 +1,46 @@
+# Your deployment's settings for the boa-agents chart. Gitignored: real hosts and client
+# IDs stay out of the repo. No secrets here either — they live in OpenBao
+# (secret/boa/savings-goals-agent), see README.md.
+#   helm upgrade --install boa-agents helm/boa-agents -n boa \
+#     -f helm/boa-agents/values.local.yaml --set-file savingsAgent.llmConfig=llm_config.yaml
+imagePullSecrets:
+  - name: nexus-pull
+
+agenciesMcp:
+  image:
+    repository: repo.apis.coach:445/boa/agencies-mcp-server
+    tag: "1.1.1"
+  # Public route: off at rest. demo_scripts/public-routes.sh on|off flips it for demos.
+  httpRoute:
+    enabled: false
+    parentRefs:
+      - name: gateway-default
+        namespace: openchoreo-data-plane
+        sectionName: https
+    hostnames:
+      - boa-agencies-mcp.agents.amp.apis.coach
+  idpBaseUrl: "https://is-dev.apis.coach:9445"
+  expectedAudience: "Wpwff6W7BkHIlOHh5CmqrVYrsLIa"
+
+savingsAgent:
+  image:
+    repository: repo.apis.coach:445/boa/savings-goals-agent
+    tag: "1.1.2"
+  # Public route: off at rest. demo_scripts/public-routes.sh on|off flips it for demos.
+  httpRoute:
+    enabled: false
+    parentRefs:
+      - name: gateway-default
+        namespace: openchoreo-data-plane
+        sectionName: https
+    hostnames:
+      - boa-savings.agents.amp.apis.coach
+  a2aPublicUrl: "https://boa-savings.agents.amp.apis.coach"
+  corsAllowOrigins:
+    - https://console.amp.apis.coach
+  idpBaseUrl: "https://is-dev.apis.coach:9445"
+  expectedAudience: "WCzrl_uOI_6HDIMAIShfLJlJe3Ya"
+  gateway:
+    baseUrl: "https://default-default.agents.amp.apis.coach/anthropic-424b2e721761691d-9a9d32dc"
+    authMode: apikey
+    tokenEndpoint: "https://apim-next.apis.coach:9450/oauth2/token"

@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import functools
 import logging
 import requests
 from typing import Dict, Any, Optional
@@ -29,12 +30,17 @@ class TokenData(BaseModel):
 class JWKSClient:
     """JWKS client for fetching and caching JSON Web Key Sets"""
 
-    def __init__(self, jwks_url: str, cache_ttl: int = 3600, ssl_verify: bool = True):
+    def __init__(self, jwks_url: str, cache_ttl: int = 3600, ssl_verify: bool = True,
+                 min_refresh: int = 60):
         self.jwks_url = jwks_url
         self.cache_ttl = cache_ttl
         self.ssl_verify = ssl_verify
+        # A token whose kid isn't cached may mean the IDP rotated its keys, so it forces a
+        # refetch, but never sooner than min_refresh seconds after the last attempt: a
+        # stream of forged tokens must not turn this service into a JWKS flood.
+        self.min_refresh = min_refresh
         self._jwks_cache: Optional[Dict[str, Any]] = None
-        self._cache_timestamp: float = 0
+        self._last_attempt: Optional[float] = None  # monotonic time of the last fetch
 
     def _fetch_jwks(self) -> Dict[str, Any]:
         """Fetch JWKS from the JWKS URL"""
@@ -48,20 +54,38 @@ class JWKSClient:
                 detail=f"Unable to fetch JWKS from {self.jwks_url}: {str(e)}"
             )
 
-    def get_jwks(self) -> Dict[str, Any]:
-        """Get JWKS with caching"""
-        current_time = time.time()
-
-        if (self._jwks_cache is None or
-            current_time - self._cache_timestamp > self.cache_ttl):
-            self._jwks_cache = self._fetch_jwks()
-            self._cache_timestamp = current_time
-
-        return self._jwks_cache
+    def get_jwks(self, force: bool = False) -> Dict[str, Any]:
+        """Return the JWKS, cached for cache_ttl. force=True refetches early (key rotation)
+        unless the last attempt was under min_refresh seconds ago. A failed refresh keeps
+        the keys already cached; with none cached, it raises."""
+        now = time.monotonic()
+        age = None if self._last_attempt is None else now - self._last_attempt
+        if (self._jwks_cache is not None and age is not None and age <= self.cache_ttl
+                and not (force and age >= self.min_refresh)):
+            return self._jwks_cache
+        if age is not None and age < self.min_refresh:
+            # Only reachable with nothing cached: the last attempt failed moments ago.
+            raise HTTPException(
+                status_code=503,
+                detail="JWKS unavailable: the last fetch failed less than a minute ago"
+            )
+        self._last_attempt = now  # failed attempts count too
+        try:
+            jwks = self._fetch_jwks()
+        except HTTPException:
+            if self._jwks_cache is None:
+                raise
+            logger.warning("JWKS refresh failed, keeping the cached keys")
+            return self._jwks_cache
+        self._jwks_cache = jwks
+        return jwks
 
     def get_signing_key(self, kid: str) -> str:
         """Get the signing key for a given key ID"""
         jwks = self.get_jwks()
+        if not any(key.get('kid') == kid for key in jwks.get('keys', [])):
+            # Unknown key ID: the IDP may have rotated its keys. Refetch (rate-limited).
+            jwks = self.get_jwks(force=True)
 
         for key in jwks.get('keys', []):
             if key.get('kid') == kid:
@@ -90,9 +114,11 @@ class JWKSClient:
             )
 
 
-# Initialize JWKS client
+# One client per process, so its JWKS cache survives across requests. (An exception, such
+# as JWKS_URL unset, isn't cached: the next call tries again.)
+@functools.lru_cache(maxsize=1)
 def get_jwks_client() -> JWKSClient:
-    """Get JWKS client instance"""
+    """Get the process-wide JWKS client"""
     jwks_url = os.getenv('JWKS_URL')
     if not jwks_url:
         raise HTTPException(

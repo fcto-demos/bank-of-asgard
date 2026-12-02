@@ -92,27 +92,43 @@ class GatewayChatAnthropic(ChatAnthropic):
 # is independently deployable, so this small block is duplicated rather than shared) ──
 
 _jwks_cache: dict | None = None
-_jwks_fetched_at: float = 0.0
+_jwks_fetched_at: float | None = None  # monotonic time of the last fetch attempt
 _JWKS_TTL = 3600  # 1 hour
+# A token signed with a key ID the cache doesn't know may mean the IDP rotated its keys,
+# so it forces a refetch, but never sooner than this many seconds after the last attempt:
+# a stream of forged tokens must not turn this service into a JWKS flood against the IDP.
+_JWKS_MIN_REFRESH = 60
 
 
-def _fetch_jwks() -> dict:
-    """Fetch JWKS from IDP with a 1-hour TTL cache."""
+def _fetch_jwks(force: bool = False) -> dict:
+    """Return the IDP's JWKS, cached for _JWKS_TTL. force=True refetches early (key
+    rotation) unless the last attempt was under _JWKS_MIN_REFRESH seconds ago. A failed
+    refresh keeps the keys already cached; with none cached, it raises."""
     global _jwks_cache, _jwks_fetched_at
     now = time.monotonic()
-    if _jwks_cache is None or (now - _jwks_fetched_at) > _JWKS_TTL:
-        url = f"{IDP_BASE_URL}/oauth2/jwks"
-        logger.info("Fetching JWKS from %s", url)
+    age = None if _jwks_fetched_at is None else now - _jwks_fetched_at
+    if (
+        _jwks_cache is not None and age is not None and age <= _JWKS_TTL
+        and not (force and age >= _JWKS_MIN_REFRESH)
+    ):
+        return _jwks_cache
+    if age is not None and age < _JWKS_MIN_REFRESH:
+        # Only reachable with nothing cached: the last attempt failed moments ago.
+        raise RuntimeError("JWKS unavailable: the last fetch failed less than a minute ago")
+    _jwks_fetched_at = now  # failed attempts count too, so an unreachable IDP isn't hammered
+    url = f"{IDP_BASE_URL}/oauth2/jwks"
+    logger.info("Fetching JWKS from %s", url)
+    try:
         resp = httpx.get(url, verify=SSL_VERIFY, timeout=10)
         resp.raise_for_status()
-        _jwks_cache = resp.json()
-        _jwks_fetched_at = now
-    return _jwks_cache
-
-
-def _invalidate_jwks_cache() -> None:
-    global _jwks_cache
-    _jwks_cache = None
+        jwks = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        if _jwks_cache is None:
+            raise
+        logger.warning("JWKS refresh failed, keeping the cached keys: %s", exc)
+        return _jwks_cache
+    _jwks_cache = jwks
+    return jwks
 
 
 def _token_claims(token: str) -> dict:
@@ -159,40 +175,59 @@ def _validate_token(token: str) -> None:
     _audit_incoming_token(token, claims)
 
 
+def _signing_keys_for(token: str) -> list[dict]:
+    """The JWKS keys to check a token against: the one its key ID names, or every signing
+    key when it names none. Raises when the IDP publishes no matching key.
+
+    An unknown key ID may mean the IDP rotated its keys, so it triggers one refetch
+    (rate-limited, see _fetch_jwks). A bad signature under a known key is a forgery, not
+    a rotation, so it never does."""
+    try:
+        kid = pyjwt.get_unverified_header(token).get("kid")
+    except pyjwt.PyJWTError:
+        kid = None  # malformed: pyjwt.decode reports why
+    if not isinstance(kid, str):
+        kid = None
+    jwks = _fetch_jwks()
+    if kid and kid not in {k.get("kid") for k in jwks.get("keys", [])}:
+        logger.info("Token key id %r not in the cached JWKS — refreshing", kid[:80])
+        jwks = _fetch_jwks(force=True)
+
+    signing_keys = [k for k in jwks.get("keys", []) if k.get("use") == "sig"]
+    if not signing_keys:
+        signing_keys = jwks.get("keys", [])
+    if kid:
+        signing_keys = [k for k in signing_keys if k.get("kid") == kid]
+        if not signing_keys:
+            raise ValueError(f"Token signed with a key the IDP does not publish (kid={kid[:80]!r})")
+    if not signing_keys:
+        raise ValueError("No signing keys found in JWKS")
+    return signing_keys
+
+
 def _verify_token(token: str) -> None:
     """Check the token's signature against the IDP's JWKS, and its audience. Raises on failure.
 
-    Retries once with a fresh JWKS fetch if all cached keys fail, to handle
-    IDP key rotation without requiring a process restart.
+    A key ID missing from the cached JWKS triggers one rate-limited refetch (see
+    _fetch_jwks), so an IDP key rotation is picked up without a restart.
     """
     logger.info("Expected audience: %r", EXPECTED_AUDIENCE)
 
+    signing_keys = _signing_keys_for(token)
+
     last_err: Exception | None = None
-    for attempt in range(2):
-        jwks = _fetch_jwks()
-        signing_keys = [k for k in jwks.get("keys", []) if k.get("use") == "sig"]
-        if not signing_keys:
-            signing_keys = jwks.get("keys", [])
-        if not signing_keys:
-            raise ValueError("No signing keys found in JWKS")
-
-        last_err = None
-        for key_data in signing_keys:
-            try:
-                public_key = pyjwt.algorithms.RSAAlgorithm.from_jwk(key_data)
-                pyjwt.decode(
-                    token,
-                    public_key,
-                    algorithms=["RS256"],
-                    audience=EXPECTED_AUDIENCE,
-                )
-                return
-            except Exception as e:
-                last_err = e
-
-        if attempt == 0:
-            logger.warning("All JWKS keys failed — invalidating cache and retrying once")
-            _invalidate_jwks_cache()
+    for key_data in signing_keys:
+        try:
+            public_key = pyjwt.algorithms.RSAAlgorithm.from_jwk(key_data)
+            pyjwt.decode(
+                token,
+                public_key,
+                algorithms=["RS256"],
+                audience=EXPECTED_AUDIENCE,
+            )
+            return
+        except Exception as e:
+            last_err = e
 
     raise last_err or ValueError("Token validation failed")
 
