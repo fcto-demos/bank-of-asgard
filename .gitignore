@@ -79,3 +79,6 @@ temporal.db*
 .claude/
 .ruff_cache
 vm_deployment/
+
+# Deployment-specific Helm overrides (real hosts, client IDs) — see helm/boa-agents/README.md
+helm/boa-agents/values.local.yaml
