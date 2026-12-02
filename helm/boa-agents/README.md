@@ -40,7 +40,7 @@ kubectl create secret docker-registry nexus-pull -n boa \
 unset NEXUS_PULL_PASSWORD
 ```
 
-`--docker-server` must match the host in the image references exactly, port included, or the kubelet won't send the credentials. Then list the Secret in your values (step 3):
+`--docker-server` must match the host in the image references exactly, port included, or the kubelet won't send the credentials. Then list the Secret in your `values.local.yaml` (step 2):
 
 ```yaml
 imagePullSecrets:
@@ -49,9 +49,31 @@ imagePullSecrets:
 
 Both Deployments use it. If the pods show `ImagePullBackOff`, `kubectl -n boa describe pod <pod>` shows the registry's answer. A `401` means the credentials or the server name are wrong; `x509` means the nodes don't trust Nexus's certificate.
 
-## 2. Fill in values.yaml
+## 2. Write your values.local.yaml
 
-[values.yaml](values.yaml) lists every setting the two services read, with its default and the env var it becomes. Fill in at least the image repositories, `idpBaseUrl` and `expectedAudience` for both services, and the Savings agent's `gateway` block. Add `imagePullSecrets: [{name: nexus-pull}]` for a private registry. **No secret ever goes in values.yaml**: the chart has no setting for one.
+[values.yaml](values.yaml) lists every setting the two services read, with its default and the env var it becomes. It's tracked in git, so it holds sample hosts only. Put your own settings in `helm/boa-agents/values.local.yaml`, which git ignores, and pass it with `-f` (step 4). It only needs the keys you change. At least set the image repositories, `idpBaseUrl` and `expectedAudience` for both services, and the Savings agent's `gateway` block:
+
+```yaml
+imagePullSecrets:            # for a registry without anonymous pulls (step 1)
+  - name: nexus-pull
+
+agenciesMcp:
+  image:
+    repository: nexus.example.com:8443/boa/agencies-mcp-server
+  idpBaseUrl: "https://idp.example.com/t/<ORG_NAME>"
+  expectedAudience: "<client ID whose tokens the MCP server accepts>"
+
+savingsAgent:
+  image:
+    repository: nexus.example.com:8443/boa/savings-goals-agent
+  idpBaseUrl: "https://idp.example.com/t/<ORG_NAME>"
+  expectedAudience: "<SAVINGS_AGENT_CLIENT_ID>"
+  gateway:
+    baseUrl: "https://gateway.example.com/anthropic"
+    authMode: apikey
+```
+
+**No secret ever goes in either values file**: the chart has no setting for one.
 
 ## 3. Store the Savings agent's secrets
 
@@ -72,9 +94,10 @@ Nothing has to be installed locally, and every credential travels on stdin, neve
 
 ```bash
 # Run a bao command inside the OpenBao pod as the External Secrets Operator's role.
-# Anything piped in is passed on to the command's stdin.
+# Anything piped in is passed on to the command's stdin. The `echo` ends the token's line:
+# kubectl prints it without a newline, and the piped input would otherwise join it.
 bao_eso() {
-  { kubectl create token external-secrets-openbao -n openbao --duration=10m; cat; } \
+  { kubectl create token external-secrets-openbao -n openbao --duration=10m; echo; cat; } \
   | kubectl exec -i -n openbao openbao-0 -c openbao -- sh -c '
       read -r JWT
       BAO_TOKEN=$(bao write -field=token auth/kubernetes/login role=openchoreo-secret-writer-role jwt="$JWT") || exit 1
@@ -137,10 +160,11 @@ Either way, add `INBOUND_API_KEY` to accept an API key as well as JWTs. Add `ANT
 
 ```bash
 helm upgrade --install boa-agents helm/boa-agents -n boa --create-namespace \
+  -f helm/boa-agents/values.local.yaml \
   --set-file savingsAgent.llmConfig=llm_config.yaml
 ```
 
-`--set-file` puts the repo's `llm_config.yaml` in a ConfigMap, mounted at `/etc/config/llm_config.yaml`. Without it, the chart's default is used (Anthropic `claude-haiku-4-5` through the gateway). A change to the config restarts the pods on the next upgrade. The release notes printed after the install list the in-cluster URLs.
+`-f` layers your settings over the chart's `values.yaml`. `--set-file` puts the repo's `llm_config.yaml` in a ConfigMap, mounted at `/etc/config/llm_config.yaml`. Without it, the chart's default is used (Anthropic `claude-haiku-4-5` through the gateway). A change to the config restarts the pods on the next upgrade. The release notes printed after the install list the in-cluster URLs.
 
 `helm template` and `helm install` fail early, with a clear message, when a required value is missing. This covers the IDP URL, the audience, the gateway URL, the token endpoint in oauth mode, and `secretName` when the gateway is enabled. Helm can't check that the secrets exist: if the Secret is missing, the pod stays in `CreateContainerConfigError`.
 
@@ -160,11 +184,43 @@ The MCP server returns 401 on every path without a bearer token, so its probes c
 - **AI Gateway A2A proxy:** set `SAVINGS_A2A_UPSTREAM=http://savings-goals-agent.boa.svc.cluster.local:8013` in `gateway-setup/.env`. The proxy rewrites the card's URLs to its own.
 - **Direct A2A calls:** set `SAVINGS_AGENT_A2A_URL=http://savings-goals-agent.boa.svc.cluster.local:8013`. The card advertises that same URL by default. Set `savingsAgent.a2aPublicUrl` if callers reach the agent through another URL.
 
-These URLs resolve only inside the cluster. A caller outside it, such as a coordinator on a VM, needs a gateway in the cluster in front of the services.
+These URLs resolve only inside the cluster. A caller outside it, such as a coordinator on a VM or a console that fetches the Agent Card from the user's browser, needs a public route.
+
+### Public route
+
+`<component>.httpRoute` attaches an HTTPRoute to a Gateway the cluster already has. On Agent Manager, that's the data-plane gateway, whose HTTPS listener covers `*.agents.<your domain>` with a wildcard certificate. A new hostname under it needs no new DNS record or certificate. In `values.local.yaml`:
+
+```yaml
+savingsAgent:
+  httpRoute:
+    enabled: true
+    parentRefs:
+      - name: gateway-default
+        namespace: openchoreo-data-plane
+        sectionName: https
+    hostnames:
+      - savings.agents.example.com
+  a2aPublicUrl: "https://savings.agents.example.com"   # the card advertises this URL
+  corsAllowOrigins:
+    - https://console.example.com                     # a UI that reads the card from the browser
+```
+
+To expose the services only during demos, give each an `httpRoute` with `enabled: false` in `values.local.yaml`, install as usual, then switch the routes with a script:
+
+```bash
+./demo_scripts/public-routes.sh on           # both public
+./demo_scripts/public-routes.sh off          # back to the in-cluster addresses only
+./demo_scripts/public-routes.sh on mcp       # or just one: mcp | savings
+./demo_scripts/public-routes.sh status
+```
+
+The script runs `helm upgrade --reuse-values` and changes only `<component>.httpRoute.enabled`, so the rest of the release, including `llmConfig`, stays as it is and no pod restarts. A later normal `helm upgrade -f values.local.yaml` puts the routes back to what that file says (off). `a2aPublicUrl` doesn't change with the route, so while the Savings route is off, the card still advertises the public URL. Callers behind the AI Gateway's agent proxy don't notice, because the proxy rewrites those URLs.
+
+Check that the Gateway accepted it with `kubectl -n boa get httproute savings-goals-agent -o yaml` (`Accepted` and `ResolvedRefs` both `True`). Only `/health` and the Agent Card are public; every other path still needs a bearer token or the inbound API key. `corsAllowOrigins` allows `GET` only, so a browser on that origin can read the card but can't call the agent.
 
 ## Options
 
-[values.yaml](values.yaml) lists every setting the two services read, each set to the service's own default and commented with the env var it becomes. Secrets never go there (see step 3); the keys are listed above `savingsAgent.secretName`.
+[values.yaml](values.yaml) lists every setting the two services read, each set to the service's own default and commented with the env var it becomes. Override any of them in `values.local.yaml`. Secrets never go in either file (see step 3); the keys are listed above `savingsAgent.secretName`.
 
 If you're coming from a `.env` file, this is where each variable goes:
 
@@ -175,6 +231,7 @@ If you're coming from a `.env` file, this is where each variable goes:
 | `FORWARDED_AUTH_HEADER` | `savingsAgent.forwardedAuthHeader` |
 | `INBOUND_API_KEY_HEADER` | `savingsAgent.inboundApiKeyHeader` |
 | `A2A_PUBLIC_URL` | `savingsAgent.a2aPublicUrl` (empty = in-cluster URL) |
+| `CORS_ALLOW_ORIGINS` | `savingsAgent.corsAllowOrigins` (a list; empty = no CORS headers) |
 | `LLM_CONFIG_PATH` | set by the chart; the content is `savingsAgent.llmConfig` |
 | `GATEWAY_BASE_URL`, `GATEWAY_AUTH_MODE`, `GATEWAY_TOKEN_ENDPOINT`, `GATEWAY_API_KEY_HEADER` | `savingsAgent.gateway.baseUrl`, `.authMode`, `.tokenEndpoint`, `.apiKeyHeader` |
 | `DEMO_VERSION`, `DEMO_MAX_ITERATIONS` | `savingsAgent.demo.version`, `.maxIterations` |
@@ -185,7 +242,7 @@ If you're coming from a `.env` file, this is where each variable goes:
 
 The variables the chart sets take precedence over the same keys in the Secret. `<component>.env` takes anything else (for example `HTTPS_PROXY`) and overrides the chart. The `AMP_*` and `OTEL_*` variables are only set when `savingsAgent.amp.enabled` is true. The chart sets `GATEWAY_TOKEN_ENDPOINT` in oauth mode only, and `GATEWAY_API_KEY_HEADER` in apikey mode only.
 
-Other options: `namePrefix` (prepended to resource and service names), `<component>.enabled`, `networkPolicy.enabled` (only `networkPolicy.ingressFrom` peers may reach the services; by default, this namespace and the OpenChoreo / Agent Manager gateway pods), and `extraVolumes` / `extraVolumeMounts`.
+Other options: `namePrefix` (prepended to resource and service names), `<component>.enabled`, `<component>.httpRoute` (public route, see above), `networkPolicy.enabled` (only `networkPolicy.ingressFrom` peers may reach the services; by default, this namespace and the OpenChoreo / Agent Manager gateway pods), and `extraVolumes` / `extraVolumeMounts`.
 
 The default `amp.otelEndpoint` is the AMP gateway runtime of a standard install (`api-platform-default-default-gw-gateway-gateway-runtime.openchoreo-data-plane:22893/otel`). The OpenTelemetry collector itself only accepts traffic from that gateway. If your install uses another name, find it with `kubectl get svc -n openchoreo-data-plane | grep gateway-runtime`.
 

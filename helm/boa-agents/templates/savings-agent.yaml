@@ -12,6 +12,7 @@
   "FORWARDED_AUTH_HEADER" $c.forwardedAuthHeader
   "INBOUND_API_KEY_HEADER" $c.inboundApiKeyHeader
   "A2A_PUBLIC_URL" ($c.a2aPublicUrl | default (include "boa.serviceUrl" $ctx))
+  "CORS_ALLOW_ORIGINS" (join "," ($c.corsAllowOrigins | default list))
   "LLM_CONFIG_PATH" "/etc/config/llm_config.yaml"
   "DEMO_VERSION" $c.demo.version
   "DEMO_MAX_ITERATIONS" $c.demo.maxIterations
