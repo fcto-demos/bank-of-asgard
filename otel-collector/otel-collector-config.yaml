@@ -35,26 +35,27 @@ connectors:
     table:
       - context: span
         condition: >-
-          attributes["gen_ai.system"] != nil
-          or attributes["gen_ai.operation.name"] != nil
-          or attributes["gen_ai.provider.name"] != nil
-          or attributes["llm.request.type"] != nil
-          or attributes["traceloop.span.kind"] != nil
-          or attributes["gen_ai.agent.name"] != nil
-          or attributes["module"] == "workflow"
-          or IsMatch(name, "^ballerinax/ai[.]")
+          span.attributes["gen_ai.system"] != nil
+          or span.attributes["gen_ai.operation.name"] != nil
+          or span.attributes["gen_ai.provider.name"] != nil
+          or span.attributes["llm.request.type"] != nil
+          or span.attributes["traceloop.span.kind"] != nil
+          or span.attributes["gen_ai.agent.name"] != nil
+          or span.attributes["module"] == "workflow"
+          or IsMatch(span.name, "^ballerinax/ai[.]")
         # The last three cover Ballerina agents: the durable (workflow) agent's
         # spans carry workflow.* attributes, not gen_ai.operation.name, and
         # ai.<provider>/ModelProvider spans carry no gen_ai.* attributes at all.
         pipelines: [traces/genai]
 
 exporters:
-  otlp/jaeger:
+  # otlp_grpc / otlp_http replace the old otlp / otlphttp names (collector 0.166+).
+  otlp_grpc/jaeger:
     endpoint: jaeger:4317
     tls:
       insecure: true
 
-  otlphttp/genai:
+  otlp_http/genai:
     endpoint: ${env:GENAI_ENDPOINT}
     auth:
       authenticator: headers_setter
@@ -73,9 +74,9 @@ service:
     traces/genai:
       receivers: [routing]
       processors: [batch]
-      exporters: [otlphttp/genai, debug]
+      exporters: [otlp_http/genai, debug]
 
     traces/standard:
       receivers: [routing]
       processors: [batch]
-      exporters: [otlp/jaeger]
+      exporters: [otlp_grpc/jaeger]
