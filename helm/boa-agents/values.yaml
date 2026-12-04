@@ -1,0 +1,256 @@
+# Bank of Asgard — Agencies MCP server + Savings Goals agent.
+#
+# Install into its own namespace (the chart uses the release namespace):
+#   helm upgrade --install boa-agents helm/boa-agents -n boa --create-namespace \
+#     -f helm/boa-agents/values.local.yaml --set-file savingsAgent.llmConfig=llm_config.yaml
+#
+# This file is tracked in git, so it holds sample hosts only. Put your own settings
+# (registry, IdP, audiences, gateway URL) in values.local.yaml, which git ignores; it
+# only needs the keys you change.
+#
+# Both services are ClusterIP only — no Ingress. Callers in the cluster reach them at
+#   http://<name>.<namespace>.svc.cluster.local:<port>
+#
+# Every setting the services read has an entry below, set to the service's own default
+# (the matching env var is named in each comment). Secrets never go in this file: the
+# Savings agent reads them from a Secret built from OpenBao, or created by hand — see
+# savingsAgent.secretName and README.md.
+
+# Prepended to every resource name. Empty keeps the plain names below, which are also the
+# in-cluster DNS names (e.g. agencies-mcp-server.boa.svc.cluster.local).
+namePrefix: ""
+
+# Needed when the registry doesn't allow anonymous pulls (Nexus by default). Create the
+# Secret with `kubectl create secret docker-registry` — see README.md.
+imagePullSecrets: []
+#  - name: nexus-pull
+
+# Added to every resource.
+commonLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+# ---------------------------------------------------------------------------------------
+# Agencies MCP server (FastMCP). Serves /mcp (Streamable HTTP) and /sse (legacy SSE) on
+# one port; every path requires a bearer JWT, so the probes are TCP checks.
+# ---------------------------------------------------------------------------------------
+agenciesMcp:
+  enabled: true
+  name: agencies-mcp-server
+  # MCP sessions live in process memory: keep a single replica unless whatever routes to
+  # it pins each session to one pod.
+  replicaCount: 1
+  image:
+    repository: nexus.example.com:8443/boa/agencies-mcp-server
+    tag: ""                 # empty = the chart appVersion
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8012
+  # Public route (Gateway API HTTPRoute) on an existing Gateway — see savingsAgent.httpRoute.
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+
+  # IDP_BASE_URL (required). Tokens are validated against <idpBaseUrl>/oauth2/jwks.
+  idpBaseUrl: ""       # e.g. https://idp.example.com/t/<ORG_NAME>
+  # EXPECTED_AUDIENCE (required): client ID whose tokens this server accepts.
+  expectedAudience: ""
+  # SSL_VERIFY: verify the IDP's TLS certificate. false only for self-signed certs.
+  sslVerify: true
+
+  # Any other env var (KEY: value), e.g. HTTPS_PROXY. Overrides the ones the chart sets.
+  env: {}
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraVolumes: []
+  extraVolumeMounts: []
+
+# ---------------------------------------------------------------------------------------
+# Savings Goals agent (FastAPI + A2A 1.0). /health and the Agent Card are public; every
+# other route needs a bearer JWT or the inbound API key.
+# ---------------------------------------------------------------------------------------
+savingsAgent:
+  enabled: true
+  name: savings-goals-agent
+  replicaCount: 1
+  image:
+    repository: nexus.example.com:8443/boa/savings-goals-agent
+    tag: ""                 # empty = the chart appVersion
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8013
+  # Public route (Gateway API HTTPRoute) on an existing Gateway, e.g. the Agent Manager
+  # data-plane gateway. Pick a hostname its HTTPS listener and certificate already cover,
+  # and set a2aPublicUrl to match so the Agent Card advertises it.
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    #  - name: gateway-default
+    #    namespace: openchoreo-data-plane
+    #    sectionName: https
+    hostnames: []
+    #  - savings.agents.example.com
+
+  # --- Inbound authentication -----------------------------------------------------------
+  # IDP_BASE_URL (required). Also gives the token URL advertised in the Agent Card.
+  idpBaseUrl: ""       # e.g. https://idp.example.com/t/<ORG_NAME>
+  # EXPECTED_AUDIENCE (required). Must equal SAVINGS_AGENT_CLIENT_ID in transactions-agent/.env.
+  expectedAudience: ""
+  # SSL_VERIFY: verify the IDP's TLS certificate. false only for self-signed certs.
+  sslVerify: true
+  # SKIP_TOKEN_VALIDATION: trust a validating gateway in front instead of checking the JWT
+  # here (no IDP egress needed). Only when the agent is reachable solely through that gateway.
+  skipTokenValidation: false
+  # FORWARDED_AUTH_HEADER: where to look for the bearer token when Authorization is absent
+  # (a proxy in front may forward the caller's credential under another name).
+  forwardedAuthHeader: x-forwarded-authorization
+  # INBOUND_API_KEY_HEADER: header carrying the inbound API key. The key itself
+  # (INBOUND_API_KEY) goes in the Secret; without it only bearer JWTs are accepted.
+  inboundApiKeyHeader: X-API-Key
+
+  # --- A2A ------------------------------------------------------------------------------
+  # A2A_PUBLIC_URL: URL the Agent Card advertises. Empty = the in-cluster service URL,
+  # http://<name>.<namespace>.svc.cluster.local:<port>.
+  a2aPublicUrl: ""
+  # CORS_ALLOW_ORIGINS: browser origins allowed to read the agent cross-origin (GET only),
+  # e.g. a console that fetches the Agent Card from the user's browser. Empty = no CORS.
+  corsAllowOrigins: []
+  #  - https://console.example.com
+
+  # --- LLM ------------------------------------------------------------------------------
+  # Mounted at /etc/config/llm_config.yaml (LLM_CONFIG_PATH). Replace it with the repo's
+  # file using:  --set-file savingsAgent.llmConfig=llm_config.yaml
+  llmConfig: |
+    provider: anthropic
+    model: claude-haiku-4-5
+    gateway:
+      enabled: true
+
+  # LLM gateway, used when llmConfig has gateway.enabled: true.
+  gateway:
+    # GATEWAY_BASE_URL (required with the gateway).
+    baseUrl: ""    # e.g. https://gateway.example.com/anthropic
+    # GATEWAY_AUTH_MODE: oauth | apikey.
+    #   oauth  -> GATEWAY_CLIENT_ID + GATEWAY_CLIENT_SECRET in the Secret, plus tokenEndpoint
+    #   apikey -> GATEWAY_API_KEY in the Secret
+    authMode: apikey
+    # GATEWAY_TOKEN_ENDPOINT (required in oauth mode).
+    tokenEndpoint: ""    # e.g. https://gateway.example.com/oauth2/token
+    # GATEWAY_API_KEY_HEADER: header the gateway expects the key on (apikey mode).
+    apiKeyHeader: X-API-Key
+
+  # --- Demo -----------------------------------------------------------------------------
+  demo:
+    # DEMO_VERSION: v1 | v2. v2 turns the agent rogue (README "Rogue agent demo (v2)").
+    version: v1
+    # DEMO_MAX_ITERATIONS: safety cap on LLM rounds per user turn.
+    maxIterations: 5
+
+  # --- Agent Manager tracing ------------------------------------------------------------
+  # Runs the agent under amp-instrument. AMP_AGENT_API_KEY goes in the Secret.
+  amp:
+    enabled: false
+    # AMP_OTEL_ENDPOINT: the AMP gateway runtime of a standard install. Check yours with
+    #   kubectl get svc -n openchoreo-data-plane | grep gateway-runtime
+    otelEndpoint: http://api-platform-default-default-gw-gateway-gateway-runtime.openchoreo-data-plane.svc.cluster.local:22893/otel
+    # AMP_TRACE_CONTENT: include prompts and completions in the spans.
+    traceContent: true
+    # AMP_AGENT_VERSION: agent version shown in Agent Manager. Empty = the image tag.
+    agentVersion: ""
+    # AMP_DEBUG: debug logging of the instrumentation itself.
+    debug: false
+    # OTEL_EXPORTER_OTLP_CERTIFICATE: CA bundle for an https otelEndpoint signed by a private
+    # CA. It REPLACES the trust store, so the bundle must hold certifi's roots plus the
+    # private CA (see the main README). Name a ConfigMap holding it; empty = system store.
+    caBundle:
+      configMap: ""
+      key: ca.pem
+
+  # --- Secrets --------------------------------------------------------------------------
+  # Secret loaded with envFrom. Keys the agent reads:
+  #   GATEWAY_CLIENT_ID, GATEWAY_CLIENT_SECRET   gateway.authMode: oauth
+  #   GATEWAY_API_KEY                            gateway.authMode: apikey
+  #   INBOUND_API_KEY                            optional: accept this key as well as JWTs
+  #   AMP_AGENT_API_KEY                          amp.enabled: true
+  #   ANTHROPIC_API_KEY, OPENAI_API_KEY,         only when llmConfig has
+  #   GEMINI_API_KEY, MISTRAL_API_KEY            gateway.enabled: false
+  # Pods read it at startup: after changing a key, run
+  #   kubectl -n <ns> rollout restart deployment/savings-goals-agent
+  secretName: savings-goals-agent-env
+
+  # Build that Secret from OpenBao (encrypted at rest, access-controlled, audited) through
+  # the External Secrets Operator — the same path OpenChoreo uses for its own agents.
+  # Set enabled: false to create the Secret by hand with kubectl instead (README.md).
+  externalSecret:
+    enabled: true
+    # The store ESO reads from. Agent Manager installs a ClusterSecretStore named
+    # "default" backed by OpenBao (KV v2, mount "secret").
+    secretStoreRef:
+      kind: ClusterSecretStore
+      name: default
+    # Path under the store's mount; every property there becomes an env var of the same
+    # name. Write it with: bao kv put -mount=secret boa/savings-goals-agent KEY=...
+    remoteKey: boa/savings-goals-agent
+    # Extra individual mappings, e.g. to reuse a key OpenChoreo already stores:
+    #   - secretKey: GATEWAY_API_KEY
+    #     remoteRef: {key: default/generic/<entry>, property: api-key}
+    data: []
+    # How often ESO re-reads OpenBao. Running pods only see a change after a restart.
+    refreshInterval: 1h
+  # Any other env var (KEY: value), e.g. HTTPS_PROXY. Overrides the ones the chart sets.
+  env: {}
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 768Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraVolumes: []
+  extraVolumeMounts: []
+
+# ---------------------------------------------------------------------------------------
+# Optional NetworkPolicy: only the listed peers may reach the two services' ports. Egress
+# is not restricted. The defaults allow pods in this namespace and the OpenChoreo / Agent
+# Manager gateways (pods labelled openchoreo.dev/system-component, in any namespace) —
+# the same rule OpenChoreo applies to the components it hosts.
+# ---------------------------------------------------------------------------------------
+networkPolicy:
+  enabled: false
+  ingressFrom:
+    - podSelector: {}
+    - namespaceSelector: {}
+      podSelector:
+        matchExpressions:
+          - key: openchoreo.dev/system-component
+            operator: Exists

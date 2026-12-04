@@ -27,6 +27,17 @@ warn() { $QUIET || echo -e "  ${YELLOW}⚠${NC}  $1"; }
 $QUIET || echo -e "\n${BOLD}Bank of Asgard — stopping demo${NC}"
 $QUIET || echo    "────────────────────────────────────────"
 
+# ── Cluster public routes off (before the PID check: they may have been switched on by
+# hand, with nothing running locally). public-routes.sh checks the current state first
+# and changes nothing when they're already off. Never fatal.
+if routes_out=$("$SCRIPT_DIR/public-routes.sh" off 2>&1); then
+    $QUIET || echo "$routes_out" | sed 's/^/     /'
+    ok "Cluster public routes off"
+else
+    warn "Cluster public routes not switched off — run ./demo_scripts/public-routes.sh off:"
+    $QUIET || echo "$routes_out" | sed 's/^/     /'
+fi
+
 if [[ ! -f "$PID_FILE" ]]; then
     warn "No .demo.pids file found — nothing to stop."
     exit 0

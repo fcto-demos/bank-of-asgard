@@ -1,0 +1,31 @@
+{{- /*
+Optional public route per component (Gateway API HTTPRoute), attached to an existing
+Gateway such as the Agent Manager data-plane gateway. TLS is the Gateway's job: pick a
+hostname its HTTPS listener and certificate already cover.
+*/ -}}
+{{- range $key := list "agenciesMcp" "savingsAgent" }}
+{{- $c := index $.Values $key }}
+{{- if and $c.enabled $c.httpRoute.enabled }}
+{{- $ctx := dict "root" $ "c" $c }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "boa.name" $ctx }}
+  labels:
+    {{- include "boa.labels" $ctx | nindent 4 }}
+spec:
+  parentRefs:
+    {{- required (printf "%s.httpRoute.parentRefs is required when httpRoute.enabled" $key) $c.httpRoute.parentRefs | toYaml | nindent 4 }}
+  hostnames:
+    {{- required (printf "%s.httpRoute.hostnames is required when httpRoute.enabled" $key) $c.httpRoute.hostnames | toYaml | nindent 4 }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ include "boa.name" $ctx }}
+          port: {{ $c.service.port }}
+{{- end }}
+{{- end }}

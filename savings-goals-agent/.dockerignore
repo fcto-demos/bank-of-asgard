@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+*.bak
+venv/
+__pycache__/
+.mypy_cache/
+.ruff_cache/

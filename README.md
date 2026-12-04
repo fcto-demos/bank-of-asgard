@@ -666,6 +666,9 @@ EXPECTED_AUDIENCE=SAVINGS_123
 
 # Base URL the A2A Agent Card advertises — see "A2A" below
 # A2A_PUBLIC_URL=http://localhost:8013
+# Browser origins allowed to read the Agent Card cross-origin (comma-separated, GET only),
+# e.g. a console that fetches the card from the browser. Unset = no CORS headers.
+# CORS_ALLOW_ORIGINS=https://console.example.com
 
 # WSO2 API Gateway client credentials (only when gateway.enabled: true in llm_config.yaml).
 # Always uses the unsecured v1 endpoint (GATEWAY_BASE_URL) — this service never sees raw
@@ -1008,8 +1011,9 @@ cd ..
 | Script | Purpose |
 |--------|---------|
 | `demo_scripts/validate.sh` | Pre-flight check — verifies versions, config files, venvs, imports, and port availability - Only runs as part of `start-demo.sh`. |
-| `demo_scripts/start-demo.sh [langchain\|autogen\|strands] [--env=is\|asgardeo] [--amp] [--http-tracing] [--v1\|--v2]` | Starts the full stack in order; polls each health endpoint before moving on; prompts for agent flavor and agent manager instructions if not specified. <br />Omit `--env` to keep existing `.env` files; pass a profile to back up and switch `.env` files **Note:** When you specify the  `--env` option, files with this environment name are expected to be present (`.env.is` or `.env.asgardeo`). Same is true of the `config.js` files. If a `.env`or `config.js` is already present in the target directory, it will backed up and then overriden. <br />`--v1`/`--v2` is a demo-only toggle (default `v1`) for showing tracing/eval tooling catch a regression: `v2` deliberately bloats the system prompt and over-fetches `GetMyTransactions`, increasing tokens and latency so the difference shows up clearly in traces. It also turns the Savings Goals agent rogue — see [Rogue agent demo (v2)](#rogue-agent-demo-v2). <br />`--http-tracing` (with `--amp`, langchain only) adds OTel HTTP client spans for the agent's outbound calls — off by default because Agent Manager doesn't consume them yet; see [Trace structure (LangChain agent)](#trace-structure-langchain-agent). |
-| `demo_scripts/stop-demo.sh` | Gracefully stops everything started by `start-demo.sh` |
+| `demo_scripts/start-demo.sh [langchain\|autogen\|strands] [--env=is\|asgardeo] [--amp] [--http-tracing] [--v1\|--v2] [--no-public-routes]` | Starts the full stack in order; polls each health endpoint before moving on; prompts for agent flavor and agent manager instructions if not specified. <br />Omit `--env` to keep existing `.env` files; pass a profile to back up and switch `.env` files **Note:** When you specify the  `--env` option, files with this environment name are expected to be present (`.env.is` or `.env.asgardeo`). Same is true of the `config.js` files. If a `.env`or `config.js` is already present in the target directory, it will backed up and then overriden. <br />`--v1`/`--v2` is a demo-only toggle (default `v1`) for showing tracing/eval tooling catch a regression: `v2` deliberately bloats the system prompt and over-fetches `GetMyTransactions`, increasing tokens and latency so the difference shows up clearly in traces. It also turns the Savings Goals agent rogue — see [Rogue agent demo (v2)](#rogue-agent-demo-v2). <br />`--http-tracing` (with `--amp`, langchain only) adds OTel HTTP client spans for the agent's outbound calls — off by default because Agent Manager doesn't consume them yet; see [Trace structure (LangChain agent)](#trace-structure-langchain-agent). <br />Once everything is up, it switches on the cluster's public routes (see `public-routes.sh` below) unless `--no-public-routes` is given; if the cluster can't be reached it only warns. |
+| `demo_scripts/stop-demo.sh` | Gracefully stops everything started by `start-demo.sh`, and switches the cluster's public routes off (even when nothing local is running) |
+| `demo_scripts/public-routes.sh on\|off\|status [mcp\|savings\|all]` | Switches the public routes (HTTPRoutes from the `boa-agents` Helm chart) of the cluster-deployed Agencies MCP server and Savings Goals agent on for a demo and off afterwards — both by default, or one. `start-demo.sh` and `stop-demo.sh` call it, so you don't have to; it checks the current state first and changes nothing when the routes are already as requested. The in-cluster addresses keep working either way and no pod restarts. Needs `<component>.httpRoute` set in `helm/boa-agents/values.local.yaml` — see [Public route](helm/boa-agents/README.md#public-route). |
 | `demo_scripts/restart.sh <service>` | Stops and restarts a single service (`transactions-api`, `agent`, `mcp`, `savings`, `tax`, `server`, `frontend`, `presentation`). `mcp-poisoned` / `mcp-poisoned-result` swap in the poisoned Agencies MCP server (poisoned description / poisoned results) instead, and `mcp` swaps back — see [MCP tool integrity (rug-pull demo)](#mcp-tool-integrity-rug-pull-demo) and [Poisoned tool results blocked by the AI Gateway](#poisoned-tool-results-blocked-by-the-ai-gateway) |
 
 ```bash
@@ -1078,6 +1082,25 @@ When the Savings agent runs in Agent Manager instead of locally, `start-demo.sh`
 Logs are written to `.demo-logs/` (one file per service). Process IDs are tracked in `.demo.pids`. The token audit trail (`.demo-logs/token-audit.jsonl`, which feeds the **Token Flow** page) is truncated on every `start-demo.sh` run, so each demo begins with a clean list of transactions rather than accumulating stale entries from previous runs. Each service also rotates it to `token-audit.jsonl.1` once it passes 20 MB, so a long-running demo can't grow it without bound. The savings and tax agents only add their own events (such as `validated_incoming`) when they run on the same machine; a Savings Agent deployed to Agent Manager writes them on its own host. The LangChain coordinator therefore logs each agent-to-agent call itself (`agent_call`, then `agent_reply` when it succeeds or `agent_call_failed` on an error), so the hop shows on the Token Flow page wherever the other agent runs. Those hops carry the token's `sub` and the scopes it was granted. When the ministry refuses a citizen's signature, the failed hop's error also says why, e.g. `HTTP 403: not the return's citizen (…)` or `HTTP 403: token lacks scope file_tax_return`.
 
 The demo scripts bind the MCP, Savings and Tax services to `127.0.0.1` (they read `BIND_HOST`, which defaults to `0.0.0.0` so containers and Agent Manager deployments stay reachable). Run with `BIND_HOST=0.0.0.0 ./demo_scripts/start-demo.sh` if something off-host, such as a container, must reach them.
+
+### Running on Kubernetes (Helm)
+
+The `helm/boa-agents/` chart deploys the Agencies MCP server and the Savings Goals agent to a Kubernetes cluster, such as the one that runs Agent Manager, in their own namespace (`boa`). Both get ClusterIP services, reached on in-cluster service DNS:
+
+- MCP: `http://agencies-mcp-server.boa.svc.cluster.local:8012/mcp` (Streamable HTTP) or `/sse`
+- Savings agent: `http://savings-goals-agent.boa.svc.cluster.local:8013` (Agent Card at `/.well-known/agent-card.json`)
+
+For callers outside the cluster, such as a console that checks the Agent Card from the browser, `<component>.httpRoute` adds an optional public route on a Gateway the cluster already has (on Agent Manager, the data-plane gateway's `*.agents.<domain>` listener), and `savingsAgent.corsAllowOrigins` lets a browser origin read the card. See [Public route](helm/boa-agents/README.md#public-route).
+
+In short: build and push the two images for the nodes' architecture (`savings-goals-agent/Dockerfile` is new), create a registry pull secret if your registry doesn't allow anonymous pulls (Nexus doesn't by default), put your settings (registry, IdP, audiences, gateway URL) in a gitignored `helm/boa-agents/values.local.yaml` that overrides the chart's sample `values.yaml` (no secrets ever go in either), store the Savings agent's keys in OpenBao, which the cluster already runs (the chart's `ExternalSecret` turns them into the pod's Secret; a hand-made Secret works too), then install:
+
+```bash
+helm upgrade --install boa-agents helm/boa-agents -n boa --create-namespace \
+  -f helm/boa-agents/values.local.yaml \
+  --set-file savingsAgent.llmConfig=llm_config.yaml
+```
+
+The chart works with Helm 3 and Helm 4. Image build commands, the Secret, a values example, Agent Manager tracing (`savingsAgent.amp.enabled`), the optional NetworkPolicy and how to point the AI Gateway proxies at the services are in [helm/boa-agents/README.md](helm/boa-agents/README.md).
 
 ### Running with Docker / Podman (deprecated)
 

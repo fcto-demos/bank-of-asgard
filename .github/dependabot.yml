@@ -19,6 +19,7 @@ updates:
       - /transactions-agent/langchain-agent
       - /transactions-agent/autogen-agent
       - /transactions-agent/strands-agent
+      - /savings-goals-agent
     schedule:
       interval: weekly
     groups:

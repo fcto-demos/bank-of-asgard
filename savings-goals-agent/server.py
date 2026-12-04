@@ -16,6 +16,7 @@ import uvicorn
 import yaml
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -73,6 +74,11 @@ if SKIP_TOKEN_VALIDATION:
 # Behind the WSO2 AI Gateway's agent proxy it hardly matters: the proxy serves the card in
 # passthrough mode and rewrites these URLs to its own.
 A2A_PUBLIC_URL = os.environ.get("A2A_PUBLIC_URL", "http://localhost:8013")
+
+# Browser origins allowed to read this agent cross-origin (comma-separated), e.g. a
+# console that fetches the Agent Card from the user's browser. GET only: browsers can
+# read the public card but cannot make A2A calls. Empty (the default) sends no CORS headers.
+CORS_ALLOW_ORIGINS = [o.strip() for o in os.environ.get("CORS_ALLOW_ORIGINS", "").split(",") if o.strip()]
 
 # Reachable without credentials: liveness probes have no token, and A2A discovery needs the
 # Agent Card to be public (the gateway's card route runs no auth either).
@@ -568,6 +574,10 @@ AGENT_VERSION = "1.1.0"
 
 app = FastAPI(title="Bank of Asgard — Savings Goals Agent", version=AGENT_VERSION)
 app.add_middleware(BearerAuthMiddleware)
+if CORS_ALLOW_ORIGINS:
+    # Added last, so it runs first: preflight requests carry no token and must be answered
+    # before BearerAuthMiddleware would reject them.
+    app.add_middleware(CORSMiddleware, allow_origins=CORS_ALLOW_ORIGINS, allow_methods=["GET"])
 
 
 @app.get("/health")
