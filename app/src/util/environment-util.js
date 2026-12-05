@@ -32,6 +32,8 @@ export const environmentConfig = {
   IDENTITY_VERIFICATION_PROVIDER_ID: window.config && window.config.IDENTITY_VERIFICATION_PROVIDER_ID,
   IDENTITY_VERIFICATION_CLAIMS: window.config && window.config.IDENTITY_VERIFICATION_CLAIMS,
   TRANSACTIONS_AGENT_URL: window.config && window.config.TRANSACTIONS_AGENT_URL,
+  // The Daily Spending Digest agent (durable-digest-agent/), without a trailing slash.
+  DIGEST_AGENT_URL: (window.config && window.config.DIGEST_AGENT_URL) || "http://localhost:8015",
   DEMO_USERS: window.config && window.config.DEMO_USERS,
   AWS_BRANDING: window.config && window.config.AWS_BRANDING === true,
   // Assistant persona name — keep in sync with AGENT_NAME in transactions-agent/.env,

@@ -62,6 +62,13 @@ check_file() {
 
 check_file "$ROOT/llm_config.yaml"           "llm_config.yaml"           "already in repo root"
 check_file "$ROOT/transactions-api/.env"     "transactions-api/.env"     "copy from transactions-api/.env.example"
+if [[ -f "$ROOT/transactions-api/.env" ]]; then
+    if grep -q '^JWT_ISSUER=.' "$ROOT/transactions-api/.env"; then
+        pass "JWT_ISSUER set in transactions-api/.env"
+    else
+        fail "JWT_ISSUER not set in transactions-api/.env — the API refuses to start without it"
+    fi
+fi
 check_file "$ROOT/transactions-agent/.env"   "transactions-agent/.env"   "copy from transactions-agent/.env.example"
 check_file "$ROOT/app/public/config.js"      "app/public/config.js"      "copy from app/public/config.example.js"
 check_file "$ROOT/server/.env"               "server/.env"               "copy from server/.env.example"
@@ -156,6 +163,28 @@ elif command -v temporal &>/dev/null; then
 else
     warn "Temporal isn't running on port 7233 and the temporal CLI isn't installed — the tax agent will be skipped. See \"Run Temporal\" in durable-tax-agent/README.md"
     TAX_READY=false
+fi
+
+# ── Daily Spending Digest agent (optional) ────────────────────────────────────
+# durable-digest-agent/ also runs with `bal run` on Temporal (checked above). Without its
+# Config.toml, start-demo.sh starts the rest of the demo, minus the Daily digest.
+section "Daily Spending Digest agent (optional)"
+
+if [[ -f "$ROOT/durable-digest-agent/Config.toml" ]]; then
+    pass "durable-digest-agent/Config.toml"
+    # Settings added by the security review (F1, F3, F7): the agent won't start without them.
+    for key in digestAppClientSecret idpIssuer databaseFileKey; do
+        grep -q "^${key}[[:space:]]*=" "$ROOT/durable-digest-agent/Config.toml" \
+            || warn "durable-digest-agent/Config.toml has no ${key} — the Daily Digest agent won't start. See durable-digest-agent/README.md"
+    done
+else
+    warn "durable-digest-agent/Config.toml not found — the Daily Digest agent will be skipped. See \"Configuration\" in durable-digest-agent/README.md"
+fi
+if [[ -f "$ROOT/transactions-api/.env" ]] && grep -q '^DIGEST_AGENT_ID=.' "$ROOT/transactions-api/.env" \
+        && grep -q '^DIGEST_AGENT_APP_ID=.' "$ROOT/transactions-api/.env"; then
+    pass "DIGEST_AGENT_ID and DIGEST_AGENT_APP_ID set in transactions-api/.env"
+else
+    warn "DIGEST_AGENT_ID / DIGEST_AGENT_APP_ID not set in transactions-api/.env — /spending/summary answers 503 and digests fail"
 fi
 
 # ── Service import dry-run ────────────────────────────────────────────────────

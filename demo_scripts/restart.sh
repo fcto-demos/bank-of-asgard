@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # restart.sh — stop and restart a single Bank of Asgard service
 # Usage: ./demo_scripts/restart.sh <service>
-# Services: transactions-api | agent | mcp | mcp-poisoned | mcp-poisoned-result | savings | tax | server | frontend | presentation
-#           (tax = the durable tax agent, durable-tax-agent/)
+# Services: transactions-api | agent | mcp | mcp-poisoned | mcp-poisoned-result | savings | tax | digest | server | frontend | presentation
+#           (tax = the durable tax agent, durable-tax-agent/; digest = durable-digest-agent/)
 
 set -euo pipefail
 
@@ -17,6 +17,7 @@ PORT_AGENT=8011
 PORT_MCP=8012
 PORT_SAVINGS=8013
 PORT_TAX=8014
+PORT_DIGEST=8015
 PORT_SERVER=3002
 PORT_FRONTEND=5173
 PORT_SLIDES=8027
@@ -40,7 +41,7 @@ show_help() {
     echo ""
     echo -e "${BOLD}Usage:${NC} ./demo_scripts/restart.sh <service>"
     echo ""
-    echo -e "  ${BOLD}service${NC}   transactions-api | agent | mcp | mcp-poisoned | mcp-poisoned-result | savings | tax | server | frontend | presentation"
+    echo -e "  ${BOLD}service${NC}   transactions-api | agent | mcp | mcp-poisoned | mcp-poisoned-result | savings | tax | digest | server | frontend | presentation"
     echo -e "            (mcp-poisoned = agencies server with a poisoned tool description, for the rug-pull demo;"
     echo -e "             mcp-poisoned-result = same tools, poisoned results, for the gateway screening demo)"
     echo ""
@@ -343,6 +344,41 @@ case "$SERVICE" in
         LOG_FILE="$LOG_DIR/tax.log"
         ;;
 
+    digest)
+        # The Daily Spending Digest agent (durable-digest-agent/, Ballerina on Temporal).
+        # Subscriptions live in its H2 registry (data/), runs in Temporal: a restart loses
+        # nothing, and the ticker catches up on any run that fell due while it was down.
+        USE_AMP="${USE_AMP:-false}"
+        DIGEST_DIR="$ROOT/durable-digest-agent"
+        PORT_TEMPORAL=7233
+        section "Restarting the Daily Digest agent (port $PORT_DIGEST)"
+        command -v bal &>/dev/null || die "bal (Ballerina) not found — install it from https://ballerina.io/downloads/"
+        [[ -f "$DIGEST_DIR/Config.toml" ]] || die "durable-digest-agent/Config.toml not found — see \"Configuration\" in durable-digest-agent/README.md"
+        (echo >/dev/tcp/localhost/$PORT_TEMPORAL) 2>/dev/null \
+            || die "Temporal isn't running on port $PORT_TEMPORAL — start it (./demo_scripts/restart.sh tax starts it) or run start-demo.sh"
+        stop_service "digest"
+        free_port $PORT_DIGEST
+        (OBSERVABILITY_FLAG=""
+         if [[ "$USE_AMP" == "true" ]]; then
+             export BAL_CONFIG_VAR_BALLERINA_OBSERVE_TRACINGENABLED=true BAL_CONFIG_VAR_BALLERINA_OBSERVE_TRACINGPROVIDER=amp
+             OBSERVABILITY_FLAG="--observability-included"
+         fi
+         # The registry (data/) holds subscriptions and encrypted tokens: owner-only.
+         cd "$DIGEST_DIR" && umask 077 && mkdir -p data && chmod 700 data && { chmod 600 data/* 2>/dev/null || true; } \
+           && exec bal run --sticky $OBSERVABILITY_FLAG > "$LOG_DIR/digest.log" 2>&1) &
+        DIGEST_PID=$!
+        register_pid "digest" "$DIGEST_PID"
+        info "Waiting for the Daily Digest agent (bal run compiles first)..."
+        digest_waited=0
+        until (echo >/dev/tcp/localhost/$PORT_DIGEST) 2>/dev/null; do
+            kill -0 "$DIGEST_PID" 2>/dev/null || { tail -20 "$LOG_DIR/digest.log" 2>/dev/null | sed 's/^/    /'; die "The Daily Digest agent exited — see $LOG_DIR/digest.log"; }
+            [[ $digest_waited -lt 300 ]] || die "The Daily Digest agent did not start within 300s — check $LOG_DIR/digest.log"
+            sleep 2; digest_waited=$((digest_waited + 2))
+        done
+        ok "Daily Digest agent is up"
+        LOG_FILE="$LOG_DIR/digest.log"
+        ;;
+
     server)
         section "Restarting server (port $PORT_SERVER)"
         stop_service "server"
@@ -383,7 +419,7 @@ case "$SERVICE" in
         ;;
 
     *)
-        die "Unknown service '$SERVICE'. Choose: transactions-api, agent, mcp, savings, tax, server, frontend, presentation"
+        die "Unknown service '$SERVICE'. Choose: transactions-api, agent, mcp, savings, tax, digest, server, frontend, presentation"
         ;;
 esac
 

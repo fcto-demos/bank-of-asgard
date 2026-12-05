@@ -243,6 +243,74 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalServerError'
+  /spending/summary:
+    get:
+      operationId: getSpendingSummary
+      tags: [Transactions]
+      summary: Get the authenticated user's spending by category
+      description: |
+        Totals the user's debits over the last `days` days, by category, sorted by amount.
+        Returns aggregates only: no transaction ids, merchants, descriptions or balances.
+
+        Built for the autonomous Spending Digest agent. The token must carry
+        `read_spending_summary` and be delegated to that agent: `act.sub` must equal
+        `DIGEST_AGENT_ID` and `aud` must contain `DIGEST_AGENT_APP_ID`. A token with the
+        right scope issued to any other agent or app is refused with 403. If either
+        variable is unset the endpoint returns 503 (fail closed).
+      security:
+        - OAuth2: [read_spending_summary]
+      parameters:
+        - name: days
+          in: query
+          description: Number of days to cover, ending today (inclusive).
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 31
+            default: 7
+            example: 7
+      responses:
+        '200':
+          description: Spending totals by category for the authenticated user
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpendingSummaryResponse'
+        '401':
+          description: Bearer token is absent or failed signature validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Token lacks `read_spending_summary`, or isn't delegated to the Spending Digest agent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`days` is outside 1-31"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          description: The digest agent's identity isn't configured on this API
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /admin/provision:
     post:
       operationId: provisionTransactions
@@ -465,6 +533,7 @@ components:
           tokenUrl: https://api.asgardeo.io/t/myorg/oauth2/token
           scopes:
             read_transactions: Read the authenticated user's transactions
+            read_spending_summary: Read the user's spending totals by category (Spending Digest agent only)
         clientCredentials:
           tokenUrl: https://api.asgardeo.io/t/myorg/oauth2/token
           scopes:
@@ -576,6 +645,63 @@ components:
           format: uuid
           maxLength: 36
           example: "c4d3e9a1-1234-5678-abcd-ef0123456789"
+    SpendingSummaryResponse:
+      type: object
+      description: Spending totals by category over a period. Aggregates only.
+      additionalProperties: false
+      properties:
+        period_start:
+          type: string
+          format: date
+          maxLength: 10
+          example: "2026-11-28"
+        period_end:
+          type: string
+          format: date
+          maxLength: 10
+          example: "2026-12-04"
+        days:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 31
+          example: 7
+        currency:
+          type: string
+          maxLength: 3
+          example: USD
+        total:
+          type: number
+          format: double
+          example: 412.37
+        transaction_count:
+          type: integer
+          format: int32
+          minimum: 0
+          example: 9
+        categories:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/CategorySpend'
+    CategorySpend:
+      type: object
+      description: Total spent in one category.
+      additionalProperties: false
+      properties:
+        category:
+          type: string
+          maxLength: 32
+          example: groceries
+        total:
+          type: number
+          format: double
+          example: 182.40
+        count:
+          type: integer
+          format: int32
+          minimum: 0
+          example: 3
     ProvisionRequest:
       type: object
       description: Parameters for seeding demo transactions into the in-memory store.

@@ -180,6 +180,17 @@ const BankAccountCard = () => {
               Chat with {environmentConfig.AGENT_NAME}
             </button>
           </div>
+
+          <hr />
+          <h5>Daily spending digest</h5>
+          <p style={{ fontSize: "14px", color: "#666", marginBottom: "10px" }}>
+            An agent that summarises your last 7 days of spending, by category, every day.
+          </p>
+          <div className="form-buttons">
+            <button className="edit-button" onClick={() => navigate(ROUTES.DIGEST)}>
+              Set up your digest
+            </button>
+          </div>
         </div>
       </div>
     </div>

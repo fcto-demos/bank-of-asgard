@@ -152,7 +152,7 @@ OPENAI_API_KEY=<your-key>   # or GEMINI_API_KEY / ANTHROPIC_API_KEY
 Also set these in the other services' `.env` files:
 
 - `server/.env`: `TRUST_PROXY=1`, so rate limits see each visitor's IP rather than the load balancer's. Add `SSL_VERIFY=true` if the IDP has a real certificate.
-- `transactions-api/.env`: `JWT_ISSUER`. Without it the API doesn't verify the token issuer, and logs a warning at startup.
+- `transactions-api/.env`: `JWT_ISSUER` (required). The API verifies every token's issuer against it, and refuses to start without it.
 
 > If you previously used Docker, note that `TRANSACTIONS_API_BASE_URL` used the container name (`http://transactions-api:8010`). On the VM it must be `http://localhost:8010`.
 

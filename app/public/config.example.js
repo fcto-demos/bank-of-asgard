@@ -15,6 +15,7 @@ window.config = {
     "http://wso2.org/claims/dob",
   ],
   TRANSACTIONS_AGENT_URL: "ws://localhost:8011",
+  // DIGEST_AGENT_URL: "http://localhost:8015",  // Daily Spending Digest agent (durable-digest-agent/); this is the default
   // AGENT_NAME: "Saga",  // assistant name shown in the UI — match AGENT_NAME in transactions-agent/.env
   // AWS_BRANDING: true,  // uncomment to show "Powered by AWS" logos
   // Optional: pre-fill registration forms with demo data.

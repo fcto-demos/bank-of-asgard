@@ -1,0 +1,6 @@
+[package]
+org = "apiscoach"
+name = "durable_digest_agent"
+version = "0.1.0"
+title = "Daily Spending Digest Agent"
+distribution = "2201.13.4"

@@ -27,3 +27,20 @@ class ProvisionRequest(BaseModel):
     num_transactions: Optional[int] = 40
     days_back: Optional[int] = 90
     subscription_months: Optional[int] = 12
+
+
+class CategorySpend(BaseModel):
+    category: str
+    total: float
+    count: int
+
+
+class SpendingSummaryResponse(BaseModel):
+    """Aggregates only: no transaction ids, merchants, descriptions or balances."""
+    period_start: str
+    period_end: str
+    days: int
+    currency: str
+    total: float
+    transaction_count: int
+    categories: List[CategorySpend]

@@ -291,6 +291,25 @@ Every token issued through **BOA-Tax** has the same audience: the Coordinator's 
 
 The ministry's API resource then carries three scopes, one per kind of caller; `durable-tax-agent/openapi.yaml` documents which operations need which.
 
+## Daily Spending Digest Agent (optional)
+
+An autonomous agent that writes each subscribed customer a summary of their last 7 days of spending, by category, every day at the time they choose. Customers set it up on the web app's **Daily digest** page (the **Set up your digest** button on their profile). It is Ballerina on Temporal, like the tax agent, in `durable-digest-agent/`, on port `8015`.
+
+The customer consents once, and the agent then works without them being there. It holds a standing permission delegated by the customer (`read_spending_summary` with `offline_access`), whose refresh token it stores encrypted. Each run turns that into a 5-minute token. The permission opens only `GET /spending/summary` on the Transactions API, which returns category totals and nothing else, and only for this agent. Stopping the digest revokes it at once.
+
+The setup has its own guide in [durable-digest-agent/README.md](durable-digest-agent/README.md):
+- the agent and its **confidential** application, with the refresh token grant;
+- the `read_spending_summary` scope on the Transactions API resource;
+- a new **Spending Digest API** resource with `manage_spending_digest`;
+- a customer role whose audience is the digest application;
+- the agent's `Config.toml`, including the keys that encrypt its registry (`databaseFileKey`, `tokenEncryptionKey`) and how to rotate them.
+
+The token flows and the security review are in [docs/spending-digest-security.md](docs/spending-digest-security.md).
+
+Then set `DIGEST_AGENT_ID` and `DIGEST_AGENT_APP_ID` in `transactions-api/.env` (see [Transactions API](#transactions-api)). `start-demo.sh` starts the agent whenever Ballerina, its `Config.toml` and Temporal are available, whichever coordinator you choose.
+
+> The Daily digest page calls the agent with the customer's own access token. The agent resolves it with the identity provider's `/oauth2/userinfo`, like the Node server, so the frontend application can keep **opaque** access tokens (JWT also works).
+
 
 ## MCP Client
 
@@ -319,6 +338,7 @@ The ministry's API resource then carries three scopes, one per kind of caller; `
 | `8012` | Agencies MCP Server (FastMCP SSE)    | `agencies-mcp-server/server.py` → port constant, `docker-compose.yml` → port mapping |
 | `8013` | Savings Goals Agent (FastAPI)        | `savings-goals-agent/server.py` → port constant              |
 | `8014` | Tax Agent — Ministry of Finance (Ballerina, durable) | `durable-tax-agent/main.bal` → listener port, `transactions-agent/.env` → `TAX_AGENT_URL` |
+| `8015` | Daily Spending Digest Agent (Ballerina, durable) | `durable-digest-agent/main.bal` → listener port, its `Config.toml` → `consentRedirectUri`, `app/public/config.js` → `DIGEST_AGENT_URL`, the digest application's redirect URI |
 | `8027` | Presentation server (Token Flow, Architecture Flow and Inside our agents pages) | `PORT_SLIDES` in the demo scripts; `animations/start-presentation.sh` takes the port as its first argument |
 
 When changing a port, also update:
@@ -548,6 +568,12 @@ CORS_ORIGINS=http://localhost:5173,http://localhost:3002
 
 # Use SSL verification (Can be set to false for local testing with self-signed certs; not recommended for production)
 # SSL_VERIFY=false
+
+# Daily Spending Digest agent (durable-digest-agent/): GET /spending/summary accepts only
+# tokens delegated to this agent (act.sub) and issued to its application (aud).
+# Unset, the endpoint answers 503.
+# DIGEST_AGENT_ID=<the digest agent's ID>
+# DIGEST_AGENT_APP_ID=<the digest application's client ID>
 ```
 
 ### Transactions Agent
@@ -1148,6 +1174,6 @@ The demo can stay online publicly, but only the frontend (5173), the Node server
 - **Firewall:** allow inbound traffic to 5173, 3002 and 8011 from the load balancer only, and SSH from your own IP. Every other port must stay closed.
 - **Internal services:** the systemd units bind `transactions-api` (8010) and the MCP server (8012) to `127.0.0.1`. The Savings and Tax services follow `BIND_HOST`, which `start-demo.sh` sets to `127.0.0.1`.
 - **Node server `.env`:** set `TRUST_PROXY=1` so rate limits apply per visitor, and `SSL_VERIFY=true` when the IDP has a real certificate.
-- **`transactions-api` `.env`:** set `JWT_ISSUER`. The API logs a warning at startup when it isn't set, because it then doesn't verify the token issuer.
+- **`transactions-api` `.env`:** `JWT_ISSUER` is required. The API verifies every token's issuer against it, and refuses to start when it isn't set.
 - **systemd units:** each service may write only to `.demo-logs/`, so a compromised service can't rewrite another service's code or venv.
 - **LLM traffic:** the AI Gateway enforces request limits. With `gateway.enabled: false`, the agents instead reject chat messages longer than 4,000 characters.

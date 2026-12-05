@@ -19,6 +19,7 @@ PORT_AGENT=8011
 PORT_MCP=8012
 PORT_SAVINGS=8013
 PORT_TAX=8014
+PORT_DIGEST=8015
 PORT_SLIDES=8027
 
 # Native launches bind the standalone Python services (API, MCP, savings, tax) to localhost
@@ -46,9 +47,10 @@ show_help() {
     echo "                     (omit to keep your existing .env files unchanged)"
     echo "  --amp              Enable WSO2 Agent Manager (AMP) instrumentation"
     echo "                     Supported by: langchain, strands (autogen lacks the required packages)"
-    echo "                     Also instruments savings-goals-agent and the durable tax agent, which"
-    echo "                     have their own entries in Agent Manager — each agent needs its own"
-    echo "                     API key (the tax agent's in [ballerinax.amp] in its Config.toml)."
+    echo "                     Also instruments savings-goals-agent and the durable tax and digest"
+    echo "                     agents, which have their own entries in Agent Manager — each agent"
+    echo "                     needs its own API key (the durable agents' in [ballerinax.amp] in"
+    echo "                     their Config.toml)."
     echo "                     Requires: amp-instrumentation installed in both agent venvs"
     echo "                               AMP_OTEL_ENDPOINT and AMP_AGENT_API_KEY in transactions-agent/.env"
     echo "                               AMP_OTEL_ENDPOINT and AMP_AGENT_API_KEY in savings-goals-agent/.env"
@@ -190,6 +192,22 @@ elif ! (echo >/dev/tcp/localhost/$PORT_TEMPORAL) 2>/dev/null && ! command -v tem
     warn "Temporal isn't running on port $PORT_TEMPORAL and the temporal CLI isn't installed — skipping the tax agent. See \"Run Temporal\" in durable-tax-agent/README.md"
 fi
 
+# ── Daily Spending Digest agent (durable-digest-agent: Ballerina on Temporal) ─
+# Optional, like the tax agent, but not tied to the coordinator: customers set it up from
+# the web app's Daily digest page whichever agent runs the chat.
+DIGEST_DIR="$ROOT/durable-digest-agent"
+DIGEST_ENABLED=true
+if ! command -v bal &>/dev/null; then
+    DIGEST_ENABLED=false
+    warn "bal (Ballerina) not found — skipping the Daily Digest agent"
+elif [[ ! -f "$DIGEST_DIR/Config.toml" ]]; then
+    DIGEST_ENABLED=false
+    warn "durable-digest-agent/Config.toml not found — skipping the Daily Digest agent. See \"Configuration\" in durable-digest-agent/README.md"
+elif ! (echo >/dev/tcp/localhost/$PORT_TEMPORAL) 2>/dev/null && ! command -v temporal &>/dev/null; then
+    DIGEST_ENABLED=false
+    warn "Temporal isn't running on port $PORT_TEMPORAL and the temporal CLI isn't installed — skipping the Daily Digest agent"
+fi
+
 # ── Read LLM config ───────────────────────────────────────────────────────────
 LLM_CONFIG="$ROOT/llm_config.yaml"
 LLM_PROVIDER=$(grep -E '^provider:' "$LLM_CONFIG" 2>/dev/null | sed 's/provider:[[:space:]]*//' | tr -d '[:space:]' || true)
@@ -233,6 +251,9 @@ if $USE_AMP; then
     # are read from the [ballerinax.amp] section of its Config.toml.
     if $TAX_ENABLED && ! grep -q '^\[ballerinax\.amp\]' "$TAX_DIR/Config.toml"; then
         warn "No [ballerinax.amp] section in durable-tax-agent/Config.toml — its traces use the default endpoint, without an API key"
+    fi
+    if $DIGEST_ENABLED && ! grep -q '^\[ballerinax\.amp\]' "$DIGEST_DIR/Config.toml"; then
+        warn "No [ballerinax.amp] section in durable-digest-agent/Config.toml — its traces use the default endpoint, without an API key"
     fi
 fi
 
@@ -438,13 +459,34 @@ echo "savings:$!" >> "$PID_FILE"
 
 wait_for_port $PORT_SAVINGS "savings-goals-agent"
 
-# ── Start the durable tax agent ───────────────────────────────────────────────
-if $TAX_ENABLED; then
-    section "Starting the durable tax agent (port $PORT_TAX)"
+# ── Durable agents (Ballerina on Temporal): shared helpers ────────────────────
+# bal run compiles before it starts, so allow a few minutes, and stop waiting as soon as
+# the process ends (a compile or configuration error).
+wait_for_bal_agent() {
+    local pid="$1" port="$2" name="$3" log="$4" waited=0
+    info "Waiting for the $name (bal run compiles first)..."
+    until (echo >/dev/tcp/localhost/$port) 2>/dev/null; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            fail "The $name exited — last lines of $log:"
+            tail -20 "$log" 2>/dev/null | sed 's/^/    /'
+            "$SCRIPT_DIR/stop-demo.sh" --quiet 2>/dev/null || true
+            exit 1
+        fi
+        if [[ $waited -ge 300 ]]; then
+            fail "The $name did not start within 300s — check $log"
+            "$SCRIPT_DIR/stop-demo.sh" --quiet 2>/dev/null || true
+            exit 1
+        fi
+        sleep 2; waited=$((waited + 2))
+    done
+    ok "The $name is up"
+}
 
-    # Temporal holds the returns. A Temporal already listening (e.g. one you started
-    # yourself) is reused and left running by stop-demo.sh; otherwise the dev server is
-    # started here, keeping its runs in durable-tax-agent/temporal.db across restarts.
+# Temporal holds the tax returns and the digest runs. A Temporal already listening (e.g.
+# one you started yourself) is reused and left running by stop-demo.sh; otherwise the dev
+# server is started here, keeping its runs in durable-tax-agent/temporal.db across restarts.
+if $TAX_ENABLED || $DIGEST_ENABLED; then
+    section "Temporal (port $PORT_TEMPORAL)"
     if (echo >/dev/tcp/localhost/$PORT_TEMPORAL) 2>/dev/null; then
         ok "Temporal already running on port $PORT_TEMPORAL — reusing it"
     else
@@ -454,6 +496,11 @@ if $TAX_ENABLED; then
         check_launched "$!" "Temporal" "$LOG_DIR/temporal.log"
         wait_for_port $PORT_TEMPORAL "Temporal"
     fi
+fi
+
+# ── Start the durable tax agent ───────────────────────────────────────────────
+if $TAX_ENABLED; then
+    section "Starting the durable tax agent (port $PORT_TAX)"
 
     # With --amp, turn on the agent's ballerinax/amp tracing; the endpoint and API key
     # come from Config.toml's [ballerinax.amp] section. Tracing also needs observability
@@ -470,26 +517,26 @@ if $TAX_ENABLED; then
      cd "$TAX_DIR" && exec bal run --sticky $OBSERVABILITY_FLAG > "$LOG_DIR/tax.log" 2>&1) &
     TAX_PID=$!
     echo "tax:$TAX_PID" >> "$PID_FILE"
+    wait_for_bal_agent "$TAX_PID" "$PORT_TAX" "durable tax agent" "$LOG_DIR/tax.log"
+fi
 
-    # bal run compiles before it starts, so allow a few minutes, and stop waiting as soon
-    # as the process ends (a compile or configuration error).
-    info "Waiting for the durable tax agent (bal run compiles first)..."
-    tax_waited=0
-    until (echo >/dev/tcp/localhost/$PORT_TAX) 2>/dev/null; do
-        if ! kill -0 "$TAX_PID" 2>/dev/null; then
-            fail "The durable tax agent exited — last lines of $LOG_DIR/tax.log:"
-            tail -20 "$LOG_DIR/tax.log" 2>/dev/null | sed 's/^/    /'
-            "$SCRIPT_DIR/stop-demo.sh" --quiet 2>/dev/null || true
-            exit 1
-        fi
-        if [[ $tax_waited -ge 300 ]]; then
-            fail "The durable tax agent did not start within 300s — check $LOG_DIR/tax.log"
-            "$SCRIPT_DIR/stop-demo.sh" --quiet 2>/dev/null || true
-            exit 1
-        fi
-        sleep 2; tax_waited=$((tax_waited + 2))
-    done
-    ok "Durable tax agent is up"
+# ── Start the Daily Spending Digest agent ─────────────────────────────────────
+# Its subscription registry (H2) lives in durable-digest-agent/data/, so subscriptions and
+# digests survive restarts; the daily runs themselves are Temporal workflows.
+if $DIGEST_ENABLED; then
+    section "Starting the Daily Digest agent (port $PORT_DIGEST)"
+    (OBSERVABILITY_FLAG=""
+     if $USE_AMP; then
+         export BAL_CONFIG_VAR_BALLERINA_OBSERVE_TRACINGENABLED=true BAL_CONFIG_VAR_BALLERINA_OBSERVE_TRACINGPROVIDER=amp
+         OBSERVABILITY_FLAG="--observability-included"
+     fi
+     # --sticky: keep the dependency versions in Dependencies.toml (see the tax agent above).
+     # The registry (data/) holds subscriptions and encrypted tokens: owner-only.
+     cd "$DIGEST_DIR" && umask 077 && mkdir -p data && chmod 700 data && { chmod 600 data/* 2>/dev/null || true; } \
+       && exec bal run --sticky $OBSERVABILITY_FLAG > "$LOG_DIR/digest.log" 2>&1) &
+    DIGEST_PID=$!
+    echo "digest:$DIGEST_PID" >> "$PID_FILE"
+    wait_for_bal_agent "$DIGEST_PID" "$PORT_DIGEST" "Daily Digest agent" "$LOG_DIR/digest.log"
 fi
 
 # ── Start server (Express) ────────────────────────────────────────────────────
@@ -575,7 +622,8 @@ echo -e "  ${BOLD}Agencies MCP${NC}         sse://localhost:$PORT_MCP"
 echo -e "  ${BOLD}Savings Goals agent${NC} http://localhost:$PORT_SAVINGS"
 $TAX_ENABLED && echo -e "  ${BOLD}Tax agent (durable)${NC}  http://localhost:$PORT_TAX/tax-agent" || true
 $TAX_ENABLED && echo -e "  ${BOLD}Ministry of Finance${NC}  http://localhost:$PORT_TAX/tax-agent/inbox" || true
-$TAX_ENABLED && echo -e "  ${BOLD}Temporal UI${NC}          http://localhost:8233" || true
+$DIGEST_ENABLED && echo -e "  ${BOLD}Daily Digest agent${NC}   http://localhost:$PORT_DIGEST/digest-agent" || true
+($TAX_ENABLED || $DIGEST_ENABLED) && echo -e "  ${BOLD}Temporal UI${NC}          http://localhost:8233" || true
 echo -e "  ${BOLD}Token Flow${NC}           http://localhost:$PORT_SLIDES/token-flow.html"
 echo -e "  ${BOLD}Inside our agents${NC}    http://localhost:$PORT_SLIDES/inside-our-agents.html  (needs an amctl session)"
 echo -e "  ${BOLD}LLM${NC}                  $LLM_PROVIDER / $LLM_MODEL${LLM_VIA}"
@@ -591,6 +639,7 @@ echo -e "    ${BLUE}$LOG_DIR/agent.log${NC}          ($AGENT_ARG)"
 echo -e "    ${BLUE}$LOG_DIR/mcp.log${NC}"
 echo -e "    ${BLUE}$LOG_DIR/savings.log${NC}"
 $TAX_ENABLED && echo -e "    ${BLUE}$LOG_DIR/tax.log${NC}            (durable tax agent)" || true
+$DIGEST_ENABLED && echo -e "    ${BLUE}$LOG_DIR/digest.log${NC}         (Daily Digest agent)" || true
 grep -q '^temporal:' "$PID_FILE" && echo -e "    ${BLUE}$LOG_DIR/temporal.log${NC}" || true
 echo -e "    ${BLUE}$LOG_DIR/server.log${NC}"
 echo -e "    ${BLUE}$LOG_DIR/frontend.log${NC}"

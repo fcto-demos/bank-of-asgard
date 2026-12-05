@@ -30,6 +30,7 @@ interface Window {
     IDENTITY_VERIFICATION_PROVIDER_ID: string;
     IDENTITY_VERIFICATION_CLAIMS: string[];
     TRANSACTIONS_AGENT_URL: string;
+    DIGEST_AGENT_URL?: string;
     AWS_BRANDING?: boolean;
     AGENT_NAME?: string;
     DEMO_USERS?: {

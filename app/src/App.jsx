@@ -40,6 +40,7 @@ import { IdentityVerificationProvider } from "./context/identity-verification-pr
 import { Dropdown, DropdownButton } from "react-bootstrap";
 import BusinessProfilePage from "./pages/business-profile";
 import TransactionsPage from "./pages/transactions";
+import DigestPage from "./pages/digest";
 import { CircularProgress } from "@mui/material";
 
 const App = () => {
@@ -192,6 +193,9 @@ const App = () => {
         }
         { isSignedIn &&
           <Route path={ ROUTES.TRANSACTIONS } element={ <TransactionsPage /> } />
+        }
+        { isSignedIn &&
+          <Route path={ ROUTES.DIGEST } element={ <DigestPage /> } />
         }
         {/* <Route path="/" element={ <Navigate to={ ROUTES.PERSONAL_BANKING } setSiteSection={ setSiteSection } /> } /> */}
         <Route path="/" element={

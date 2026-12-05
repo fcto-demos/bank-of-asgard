@@ -25,6 +25,10 @@ class TokenData(BaseModel):
     sub: str | None = None
     act: Actor = None
     scopes: list[str] = []
+    # `aud` as a list. IS sets it to the client_id of the app the token was issued to.
+    # validate_token doesn't check it (see verify_aud below); endpoints that must be
+    # bound to one client use require_agent_binding().
+    aud: list[str] = []
 
 
 class JWKSClient:
@@ -140,7 +144,8 @@ async def validate_token(
     """
     token = credentials.credentials
     jwks_client = get_jwks_client()
-    issuer = os.getenv('JWT_ISSUER')
+    # Required: main.py refuses to start without it.
+    issuer = os.environ['JWT_ISSUER']
 
     try:
         unverified_header = jwt.get_unverified_header(token)
@@ -156,7 +161,7 @@ async def validate_token(
 
         decode_options = {
             "verify_signature": True,
-            "verify_iss": bool(issuer),
+            "verify_iss": True,
             "verify_aud": False,
             "verify_exp": True,
             "verify_nbf": True,
@@ -167,7 +172,7 @@ async def validate_token(
             token,
             signing_key,
             algorithms=['RS256', 'RS384', 'RS512'],
-            issuer=issuer if issuer else None,
+            issuer=issuer,
             options=decode_options,
             leeway=30,  # tolerate up to 30s clock skew
         )
@@ -216,4 +221,30 @@ async def validate_token(
                 detail=f"Insufficient permissions. Required: '{scope}'. Token scopes: {token_scopes}"
             )
 
-    return TokenData(sub=sub, act=act, scopes=token_scopes)
+    return TokenData(sub=sub, act=act, scopes=token_scopes, aud=_aud_list(payload.get("aud")))
+
+
+def _aud_list(raw_aud: Any) -> list[str]:
+    """Normalise the `aud` claim (a string or a list of strings) to a list."""
+    if isinstance(raw_aud, str):
+        return [raw_aud]
+    if isinstance(raw_aud, list):
+        return [a for a in raw_aud if isinstance(a, str)]
+    return []
+
+
+def require_agent_binding(token_data: TokenData, agent_id: str | None, app_id: str | None) -> None:
+    """Accept the token only if it was delegated to one specific agent: `act.sub` must be
+    `agent_id` and `aud` must contain `app_id` (the agent's OAuth app). This fails closed:
+    if either value isn't configured, the endpoint is unavailable rather than open.
+
+    Used by endpoints a single autonomous agent may call on a user's behalf, so that a
+    token with the right scope but issued to another agent or app is still refused.
+    """
+    if not agent_id or not app_id:
+        raise HTTPException(status_code=503, detail="Endpoint not configured")
+    if not token_data.act or token_data.act.sub != agent_id:
+        raise HTTPException(status_code=403, detail="Token was not delegated to the permitted agent")
+    if app_id not in token_data.aud:
+        raise HTTPException(status_code=403, detail="Token audience is not permitted")
+
