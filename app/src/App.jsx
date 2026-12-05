@@ -41,6 +41,7 @@ import { Dropdown, DropdownButton } from "react-bootstrap";
 import BusinessProfilePage from "./pages/business-profile";
 import TransactionsPage from "./pages/transactions";
 import DigestPage from "./pages/digest";
+import DigestRenewBanner from "./components/digest/digest-renew-banner";
 import { CircularProgress } from "@mui/material";
 
 const App = () => {
@@ -180,6 +181,8 @@ const App = () => {
           </div>
         </div>
       </header>
+
+      { isSignedIn && <DigestRenewBanner /> }
 
       {/* TODO: Routing needs to be fixed with proper router guard and paths. Ex: Home and Profile pages */}
       <Routes>

@@ -55,6 +55,14 @@ isolated function authenticate(string? authorization) returns Caller|http:Unauth
             unverified = decoded[1];
         }
     }
+    // A key-bound (DPoP) token sent as a bearer token: whoever sent it may not hold the key, so it
+    // is refused, as transactions-api does (RFC 9449 §7.2). The digest app binds every token it
+    // issues, Saga's management tokens included. Verifying DPoP proofs here comes with Saga's chat
+    // tool; until then no key-bound token can manage a subscription.
+    if unverified is jwt:Payload && unverified.hasKey("cnf") {
+        log:printWarn("Refused a key-bound (DPoP) token presented as a bearer token");
+        return <http:Unauthorized>{body: {message: "This token is bound to a key and needs a DPoP proof, which this API does not accept yet"}};
+    }
     if unverified is jwt:Payload && unverified.hasKey("act") {
         return sagaCaller(token);
     }

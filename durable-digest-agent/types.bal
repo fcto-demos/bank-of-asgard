@@ -105,6 +105,12 @@ type DelegatedClaims record {
     string sub;
     ActorClaim? act = ();
     string? scope = ();
+    // DPoP binding: the thumbprint of the key the token is bound to.
+    ConfirmationClaim? cnf = ();
+};
+
+type ConfirmationClaim record {
+    string jkt?;
 };
 
 type ActorClaim record {

@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Security
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.dependencies import validate_token, require_agent_binding, TokenData
+from app.dependencies import validate_token, validate_dpop_token, require_agent_binding, TokenData
 from app.schemas import (
     CategorySpend,
     ProvisionRequest,
@@ -112,7 +112,8 @@ DIGEST_AGENT_APP_ID = os.getenv("DIGEST_AGENT_APP_ID")
 @app.get("/spending/summary", response_model=SpendingSummaryResponse)
 async def get_spending_summary(
     days: int = Query(7, ge=1, le=31),
-    token_data: TokenData = Security(validate_token, scopes=["read_spending_summary"]),
+    # DPoP only: the digest agent's tokens are bound to its key, so a copied token is useless.
+    token_data: TokenData = Security(validate_dpop_token, scopes=["read_spending_summary"]),
 ):
     """
     Spending (debits) over the last `days` days, totalled by category.

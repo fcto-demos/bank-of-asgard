@@ -15,16 +15,19 @@ dependencies = [
 	{org = "ballerina", name = "ai"},
 	{org = "ballerina", name = "crypto"},
 	{org = "ballerina", name = "http"},
+	{org = "ballerina", name = "io"},
 	{org = "ballerina", name = "jwt"},
 	{org = "ballerina", name = "lang.array"},
 	{org = "ballerina", name = "log"},
 	{org = "ballerina", name = "mime"},
+	{org = "ballerina", name = "otel"},
 	{org = "ballerina", name = "sql"},
 	{org = "ballerina", name = "task"},
 	{org = "ballerina", name = "time"},
 	{org = "ballerina", name = "url"},
 	{org = "ballerina", name = "uuid"},
 	{org = "ballerina", name = "workflow"},
+	{org = "ballerinai", name = "observe"},
 	{org = "ballerinax", name = "ai.anthropic"},
 	{org = "ballerinax", name = "amp"},
 	{org = "ballerinax", name = "h2.driver"},
@@ -223,6 +226,9 @@ version = "1.8.3"
 dependencies = [
 	{org = "ballerina", name = "jballerina.java"},
 	{org = "ballerina", name = "lang.value"}
+]
+modules = [
+	{org = "ballerina", packageName = "io", moduleName = "io"}
 ]
 
 [[package]]
@@ -426,6 +432,9 @@ dependencies = [
 	{org = "ballerina", name = "observe"},
 	{org = "ballerina", name = "task"}
 ]
+modules = [
+	{org = "ballerina", packageName = "otel", moduleName = "otel"}
+]
 
 [[package]]
 org = "ballerina"
@@ -561,6 +570,9 @@ version = "0.0.0"
 dependencies = [
 	{org = "ballerina", name = "jballerina.java"},
 	{org = "ballerina", name = "observe"}
+]
+modules = [
+	{org = "ballerinai", packageName = "observe", moduleName = "observe"}
 ]
 
 [[package]]

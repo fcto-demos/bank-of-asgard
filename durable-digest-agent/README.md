@@ -14,7 +14,8 @@ The agent never holds the customer's password or session. It holds a **standing 
 - **A refresh token, encrypted at rest and bound to the app.** `offline_access` yields a refresh token. The agent stores it in its registry, encrypted with AES-256-GCM. The key is in `Config.toml` and never reaches Temporal or the database. The digest app is a confidential client, so the refresh token is useless without the app's client secret.
 - **A fresh short-lived token per run.** Each daily run exchanges the refresh token for an access token valid for about 5 minutes, and stores the rotated refresh token. The refreshed token keeps `sub`, `act` and the scope. This was verified on WSO2 IS.
 - **Totals only.** `read_spending_summary` opens a single endpoint, `GET /spending/summary` on the transactions API, which returns category totals and nothing else: no transactions, merchants or balances. That endpoint also requires `act.sub` = this agent and `aud` = this agent's app, so the scope is useless to any other agent or app.
-- **Revocable at once.** Stopping the digest (in the app or through Saga) deletes the subscription and revokes the refresh token at the identity provider. If the token is revoked or expires on the identity provider's side, the next run gets `invalid_grant`. The subscription then moves to `needs_reconsent`, and the customer is asked to consent again.
+- **Bound to the agent's key (DPoP).** The digest app's tokens are DPoP-bound: the identity provider puts the thumbprint of the agent's key in each token (`cnf.jkt`). Every token request and every call to the transactions API carries a fresh proof signed with that key, for that method and URL. A copied access token or refresh token is useless without the key (verified on IS: a refresh without a proof, or with another key, is refused). The transactions API accepts the summary only as `Authorization: DPoP` with a valid proof.
+- **Revocable at once.** Stopping the digest (in the app or through Saga) deletes the subscription and revokes the refresh token at the identity provider. If the token is revoked or expires on the identity provider's side, the next run gets `invalid_grant`. The subscription then moves to `needs_reconsent`, and the customer is asked to consent again. Runs stop until they do; the time, time zone and past digests are kept. The web app tells them in three places: a banner on every page ("Your Daily spending digest has stopped…", dismissable for the session), a red "Access expired" line with a **Renew access** button on the profile page's digest section, and the **Access expired** status with **Give access** on the Daily digest page.
 
 Saga, the chat assistant, can set up, change or stop a customer's subscription with a separate scope, `manage_spending_digest`. It never gets the standing permission itself: only the digest agent does, through its own consent.
 
@@ -37,8 +38,9 @@ Saga, the chat assistant, can set up, change or stop a customer's subscription w
 3. **Transactions API resource.** Add the scope `read_spending_summary`.
 4. **New API resource.** Create *Spending Digest API*, with identifier `digest_service`, and add the scope `manage_spending_digest`.
 5. **API authorization on the digest app.** Authorize both resources: the Transactions API with `read_spending_summary`, and the Spending Digest API with `manage_spending_digest`.
-6. **Customer role.** Create a role whose **audience is the digest app**, holding both scopes, and assign it to customers. If the role's audience doesn't match the app's, the scopes are silently left out of the token.
-7. **transactions-api.** In `transactions-api/.env`, set `DIGEST_AGENT_ID` and `DIGEST_AGENT_APP_ID`. Without them, `/spending/summary` answers 503.
+6. **DPoP.** On the digest app's **Protocol** tab, set **Access Token → Token binding type** to **DPoP**. The agent refuses a consent whose token isn't bound to its key.
+7. **Customer role.** Create a role whose **audience is the digest app**, holding both scopes, and assign it to customers. If the role's audience doesn't match the app's, the scopes are silently left out of the token.
+8. **transactions-api.** In `transactions-api/.env`, set `DIGEST_AGENT_ID` and `DIGEST_AGENT_APP_ID`. Without them, `/spending/summary` answers 503.
 
 ## Configuration
 
@@ -65,6 +67,7 @@ databasePath = "./data/digest"
 databaseFileKey = "<openssl rand -hex 32>"
 tokenEncryptionKey = "<openssl rand -base64 32>"
 tokenEncryptionKeyId = "1"
+dpopKeyFile = "./dpop-key.pem"
 digestDays = 7
 
 [ballerina.workflow]
@@ -76,6 +79,15 @@ Two keys protect the registry, and both stay out of Temporal and the database:
 
 - **`databaseFileKey`** encrypts the whole H2 file (`CIPHER=AES`). Without it, the file can't be read. If you change or lose it, delete `data/`: every customer has to consent again. A registry created before this setting existed can't be opened either. The agent says so at startup; delete `data/`.
 - **`tokenEncryptionKey`** encrypts each stored refresh token (AES-256-GCM), labelled with `tokenEncryptionKeyId`. If it leaks, revoke the tokens at the identity provider and rotate it.
+
+**DPoP key.** The agent proves possession of a P-256 key on every token request and API call. Generate it once, next to `Config.toml`. It is gitignored:
+
+```bash
+cd durable-digest-agent
+(umask 077 && openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out dpop-key.pem)
+```
+
+Customers' refresh tokens are bound to this key. If you replace or lose it, every customer has to consent again: at each subscription's next run, the identity provider refuses the refresh, and the subscription moves to **Access expired** with a **Give access** button. The same happens to a subscription whose token predates DPoP binding.
 
 **Rotating the token key:**
 1. Move the current values to `previousTokenEncryptionKey` and `previousTokenEncryptionKeyId`.
@@ -101,7 +113,7 @@ The Temporal UI (`http://localhost:8233`) shows each run (`digest-…`) and its 
 All routes are under `/digest-agent`. Management routes accept two kinds of bearer token, and the customer is always the token's `sub`:
 
 - **The customer's own token from the web app**, opaque or JWT. The agent resolves it with the identity provider's `/oauth2/userinfo`, so an expired, revoked or logged-out token is refused at once. A JWT must also have `aud` = `userAppClientId`.
-- **Saga's delegated token**: a JWT validated locally against the identity provider's JWKS, with `iss` = `idpIssuer`, `aud` = the digest app, `act.sub` = `sagaAgentId` and the scope `manage_spending_digest`. Any other token with an `act` claim, including this agent's own, is refused (403).
+- **Saga's delegated token** (designed, not yet in use): a JWT validated locally against the identity provider's JWKS, with `iss` = `idpIssuer`, `aud` = the digest app, `act.sub` = `sagaAgentId` and the scope `manage_spending_digest`. Since the digest app binds its tokens with DPoP, Saga's tokens will be key-bound, and this API doesn't verify DPoP proofs yet. Until Saga's chat tool adds that, any key-bound token is refused (401), so it can't be replayed as a bearer token. Any other token with an `act` claim, including this agent's own, is refused (403).
 
 A missing or invalid token gets 401.
 

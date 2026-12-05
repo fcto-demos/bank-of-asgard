@@ -173,10 +173,20 @@ section "Daily Spending Digest agent (optional)"
 if [[ -f "$ROOT/durable-digest-agent/Config.toml" ]]; then
     pass "durable-digest-agent/Config.toml"
     # Settings added by the security review (F1, F3, F7): the agent won't start without them.
-    for key in digestAppClientSecret idpIssuer databaseFileKey; do
+    for key in digestAppClientSecret idpIssuer databaseFileKey dpopKeyFile; do
         grep -q "^${key}[[:space:]]*=" "$ROOT/durable-digest-agent/Config.toml" \
             || warn "durable-digest-agent/Config.toml has no ${key} — the Daily Digest agent won't start. See durable-digest-agent/README.md"
     done
+    # TOML allows "basic" and 'literal' strings.
+    DPOP_KEY=$(sed -nE "s/^dpopKeyFile[[:space:]]*=[[:space:]]*[\"']([^\"']*)[\"'].*/\\1/p" "$ROOT/durable-digest-agent/Config.toml")
+    if [[ -n "$DPOP_KEY" ]]; then
+        [[ "$DPOP_KEY" = /* ]] || DPOP_KEY="$ROOT/durable-digest-agent/$DPOP_KEY"
+        if [[ -f "$DPOP_KEY" ]]; then
+            pass "DPoP key found (dpopKeyFile)"
+        else
+            warn "dpopKeyFile points to a missing file — generate it: see \"DPoP key\" in durable-digest-agent/README.md"
+        fi
+    fi
 else
     warn "durable-digest-agent/Config.toml not found — the Daily Digest agent will be skipped. See \"Configuration\" in durable-digest-agent/README.md"
 fi

@@ -5,11 +5,13 @@ import functools
 import logging
 import requests
 from typing import Dict, Any, Optional
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, SecurityScopes
 import jwt
 
 from pydantic import BaseModel
+
+from app import dpop
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -29,6 +31,9 @@ class TokenData(BaseModel):
     # validate_token doesn't check it (see verify_aud below); endpoints that must be
     # bound to one client use require_agent_binding().
     aud: list[str] = []
+    # `cnf.jkt`: set when the token is DPoP-bound (RFC 9449), the thumbprint of the only key
+    # that may use it. Such a token is accepted only by validate_dpop_token, with a proof.
+    cnf_jkt: str | None = None
 
 
 class JWKSClient:
@@ -221,7 +226,54 @@ async def validate_token(
                 detail=f"Insufficient permissions. Required: '{scope}'. Token scopes: {token_scopes}"
             )
 
-    return TokenData(sub=sub, act=act, scopes=token_scopes, aud=_aud_list(payload.get("aud")))
+    cnf_jkt = _dpop_binding(payload, credentials.scheme)
+    return TokenData(sub=sub, act=act, scopes=token_scopes, aud=_aud_list(payload.get("aud")), cnf_jkt=cnf_jkt)
+
+
+def _dpop_binding(payload: dict[str, Any], scheme: str) -> str | None:
+    """The token's `cnf.jkt`, if it is DPoP-bound. Such a token sent as a plain bearer token
+    is refused (RFC 9449 §7.2): whoever sent it may not hold the key."""
+    cnf = payload.get("cnf")
+    cnf_jkt = cnf.get("jkt") if isinstance(cnf, dict) and isinstance(cnf.get("jkt"), str) else None
+    if cnf_jkt and scheme.lower() != "dpop":
+        raise HTTPException(status_code=401, detail="This token is DPoP-bound and must be sent with a DPoP proof",
+                            headers={"WWW-Authenticate": 'DPoP error="invalid_token"'})
+    return cnf_jkt
+
+
+async def validate_dpop_token(request: Request, security_scopes: SecurityScopes) -> TokenData:
+    """Like validate_token, for endpoints that accept only DPoP-bound tokens (RFC 9449):
+    `Authorization: DPoP <token>` plus a `DPoP` proof signed with the key in the token's
+    `cnf.jkt`, for this request's method and URL. A bearer token, or a DPoP token without a
+    valid proof, is refused.
+    """
+    challenge = {"WWW-Authenticate": 'DPoP algs="' + " ".join(dpop.ALLOWED_ALGORITHMS) + '"'}
+    scheme, _, token = (request.headers.get("authorization") or "").partition(" ")
+    token = token.strip()
+    if scheme.lower() != "dpop" or not token:
+        raise HTTPException(status_code=401, detail="A DPoP-bound token is required", headers=challenge)
+    proofs = request.headers.getlist("dpop")
+    if len(proofs) != 1:
+        raise HTTPException(status_code=401, detail="Exactly one DPoP proof is required", headers=challenge)
+
+    try:
+        token_data = await validate_token(security_scopes, HTTPAuthorizationCredentials(scheme="DPoP", credentials=token))
+    except HTTPException as e:
+        if e.status_code == 401:  # expired, bad signature...: still answer with the DPoP challenge
+            raise HTTPException(status_code=401, detail=e.detail, headers=challenge)
+        raise
+    if not token_data.cnf_jkt:
+        raise HTTPException(status_code=401, detail="The token is not DPoP-bound", headers=challenge)
+    dpop.verify_proof(proofs[0], request.method, _public_url(request), token, token_data.cnf_jkt)
+    return token_data
+
+
+def _public_url(request: Request) -> str:
+    """The URL the client called, which a DPoP proof's `htu` names. Behind a proxy or TLS
+    terminator, request.url is the internal one; set DPOP_PUBLIC_BASE_URL (e.g.
+    https://api.example.com) to the base clients use, and the request path is appended."""
+    base = os.getenv("DPOP_PUBLIC_BASE_URL", "").rstrip("/")
+    return f"{base}{request.url.path}" if base else str(request.url)
 
 
 def _aud_list(raw_aud: Any) -> list[str]:

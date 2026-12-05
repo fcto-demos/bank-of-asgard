@@ -257,6 +257,13 @@ paths:
         `DIGEST_AGENT_ID` and `aud` must contain `DIGEST_AGENT_APP_ID`. A token with the
         right scope issued to any other agent or app is refused with 403. If either
         variable is unset the endpoint returns 503 (fail closed).
+
+        The token must be DPoP-bound (RFC 9449, `cnf.jkt`) and sent as
+        `Authorization: DPoP <token>` with a `DPoP` proof header: a JWT (`typ: dpop+jwt`)
+        signed by the key the token is bound to, with `htm` = GET, `htu` = this URL without
+        the query, `ath` = the base64url SHA-256 of the token, `iat` within 60 s, and a
+        `jti` never used before. Otherwise 401 with `WWW-Authenticate: DPoP`.
+        Any endpoint refuses a DPoP-bound token sent as a bearer token.
       security:
         - OAuth2: [read_spending_summary]
       parameters:

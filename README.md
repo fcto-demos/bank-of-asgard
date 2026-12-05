@@ -140,6 +140,8 @@ Navigate to Connections &rarr; Passkey &rarr; Set Up &rarr; Add the Trusted Ori
 
 4. On the protocol tab, ensure the `Code`, `Refresh Grant` and `Organization Switch` grant types are selected
 
+   Under **Access Token**, keep the token type **Opaque** and set **Token binding type** to **SSO session**. The browser then holds nothing readable, and signing out (or the login session expiring) revokes the token at once: the Node server and the Daily Digest agent check it with the identity provider on every call. Don't use SSO-session binding for the agent apps below: an agent must keep its access when the customer signs out.
+
 5. On the User Attributes tab, enable the following scopes and attributes.  
 
    1. Profile: `Country, First Name, Last Name, Username, Birth Date, AccountType, Business Name, Email`
@@ -202,7 +204,7 @@ Note the **Client ID**, you will use it to set `APP_CLIENT_ID` in `app/public/co
 3. Select the Public Client option (secret will be removed)
 4. Add the redirect URL: `http://localhost:8013/callback` and `http://localhost:8011/callback`
 5. Add the allowed origins: `http://localhost:8013` and `http://localhost:8011`
-6. Ensure token format is JWT.
+6. Ensure token format is JWT. It must be: the agent's own token is sent as `actor_token` in the OBO exchange, and an opaque one fails with `invalid_grant: Error while parsing the JWT`.
 7. Under **Advanced**, enable "App Native Authentication "
 8. Copy the generated **Client ID** — You will use it to set `AGENT_APP_ID` in `transactions-agent/.env`
 
@@ -302,12 +304,15 @@ The setup has its own guide in [durable-digest-agent/README.md](durable-digest-a
 - the `read_spending_summary` scope on the Transactions API resource;
 - a new **Spending Digest API** resource with `manage_spending_digest`;
 - a customer role whose audience is the digest application;
+- **DPoP** token binding on the digest app, and the agent's P-256 DPoP key (`dpopKeyFile`): every token issued to the agent is bound to that key, and transactions-api accepts the spending summary only with a DPoP proof;
 - the agent's `Config.toml`, including the keys that encrypt its registry (`databaseFileKey`, `tokenEncryptionKey`) and how to rotate them.
 
 The token flows and the security review are in [docs/spending-digest-security.md](docs/spending-digest-security.md).
 
 Then set `DIGEST_AGENT_ID` and `DIGEST_AGENT_APP_ID` in `transactions-api/.env` (see [Transactions API](#transactions-api)). `start-demo.sh` starts the agent whenever Ballerina, its `Config.toml` and Temporal are available, whichever coordinator you choose.
 
+> When the agent loses its access (the customer or an administrator revoked it, the refresh token expired, or the agent's DPoP key changed), the digests stop and the web app says so: a banner on every page and a **Renew access** button on the profile page lead the customer to consent again.
+>
 > The Daily digest page calls the agent with the customer's own access token. The agent resolves it with the identity provider's `/oauth2/userinfo`, like the Node server, so the frontend application can keep **opaque** access tokens (JWT also works).
 
 
@@ -561,6 +566,9 @@ Create a copy of `transactions-api/.env.example` inside `transactions-api/` and 
 # IS JWT Validation
 JWKS_URL=https://myidentity-server.com:9445/oauth2/jwks
 JWT_ISSUER=https://myidentity-server.com:9445/oauth2/token
+# Only behind a proxy or TLS terminator: the public base URL that DPoP proofs name
+# (the Daily Digest agent's /spending/summary calls).
+#DPOP_PUBLIC_BASE_URL=https://api.example.com
 JWKS_CACHE_TTL=3600
 
 # CORS — comma-separated list of allowed origins

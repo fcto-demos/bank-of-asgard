@@ -192,6 +192,11 @@ isolated function refreshDelegatedToken(string refreshToken) returns TokenRespon
     if response is TokenRequestError && response.detail().oauthError == "invalid_grant" {
         return error ConsentRevokedError("The customer's consent was revoked or has expired", response);
     }
+    // The refresh token is bound to a different DPoP key (the agent's key was replaced or lost)
+    // or predates DPoP binding. Retrying can't fix either: the customer must consent again.
+    if response is TokenRequestError && response.detail().oauthError == "invalid_dpop_proof" {
+        return error ConsentRevokedError("The refresh token is not bound to this agent's DPoP key", response);
+    }
     return response;
 }
 
@@ -220,8 +225,11 @@ type OAuthErrorBody record {
 };
 
 isolated function tokenRequest(map<string> form) returns TokenResponse|error {
+    // Every token request proves possession of the agent's DPoP key (dpop.bal): the tokens IS
+    // returns are bound to it, and a refresh token can only be refreshed with it.
+    string proof = check dpopProof("POST", string `${idpBaseUrl}/oauth2/token`);
     http:Response response = check idpClient->post("/oauth2/token", form,
-            {Authorization: clientAuthorization}, mime:APPLICATION_FORM_URLENCODED);
+            {Authorization: clientAuthorization, DPoP: proof}, mime:APPLICATION_FORM_URLENCODED);
     json body = check response.getJsonPayload();
     if response.statusCode != 200 {
         OAuthErrorBody|error errorBody = body.cloneWithType();
@@ -256,6 +264,11 @@ isolated function checkDelegation(DelegatedClaims claims, string expectedSub) re
     ActorClaim? actor = claims.act;
     if actor is () || actor.sub != digestAgentId {
         return error("The token was not delegated to the Spending Digest agent");
+    }
+    // Bound to this agent's key, or the digest app is no longer set to DPoP binding.
+    ConfirmationClaim? cnf = claims.cnf;
+    if cnf is () || cnf.jkt != dpopKeyThumbprint {
+        return error("The token is not bound to this agent's DPoP key: set the digest app's token binding to DPoP");
     }
     string grantedScopes = claims.scope ?: "";
     string[] scopes = re ` `.split(grantedScopes);

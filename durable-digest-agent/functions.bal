@@ -22,7 +22,9 @@ const string OUTCOME_NOT_ACTIVE = "not_active";
 final readonly & workflow:AutoRetry COLLECT_RETRIES = {maxRetries: 4, retryDelay: 5, retryBackoff: 2.0};
 final readonly & workflow:AutoRetry NARRATIVE_RETRIES = {maxRetries: 2, retryDelay: 5, retryBackoff: 2.0};
 
-final http:Client transactionsApi = check new (transactionsApiUrl, timeout = 20);
+// HTTP/1.1: Ballerina's default (HTTP/2) sends `Upgrade: h2c` on plain HTTP, which uvicorn
+// doesn't support. It answers over HTTP/1.1 anyway, but logs a warning for every call.
+final http:Client transactionsApi = check new (transactionsApiUrl, timeout = 20, httpVersion = http:HTTP_1_1);
 
 // Subscriptions whose token is being refreshed in this process, so a scheduled run and Run now
 // never present the same refresh token twice (the second would look like a revocation).
@@ -67,6 +69,12 @@ isolated function collectSummary(string subscriptionKey) returns CollectResult|e
     return result;
 }
 
+isolated function askForConsentAgain(string sub) returns CollectResult|error {
+    check requireReconsent(sub);
+    check recordRunOutcome(sub, OUTCOME_NEEDS_RECONSENT);
+    return {outcome: OUTCOME_NEEDS_RECONSENT, digestId: ()};
+}
+
 isolated function collectWithToken(string subscriptionKey) returns CollectResult|error {
     Subscription? subscription = check subscriptionByKey(subscriptionKey);
     if subscription is () || subscription.status != ACTIVE {
@@ -84,21 +92,34 @@ isolated function collectWithToken(string subscriptionKey) returns CollectResult
         if current is Subscription && current.encryptedRefreshToken != sealedToken {
             return error("The refresh token was rotated by another run; retrying");
         }
-        log:printWarn("The customer's consent no longer works; asking for it again", subscriptionKey = subscriptionKey);
-        check requireReconsent(subscription.sub);
-        check recordRunOutcome(subscription.sub, OUTCOME_NEEDS_RECONSENT);
-        return {outcome: OUTCOME_NEEDS_RECONSENT, digestId: ()};
+        log:printWarn("The customer's consent no longer works; asking for it again", subscriptionKey = subscriptionKey,
+                reason = refreshed.message());
+        return askForConsentAgain(subscription.sub);
     }
     TokenResponse token = check refreshed;
     string? rotated = token.refresh_token;
     if rotated is string {
         check replaceRefreshToken(subscription.sub, rotated);
     }
-    // The identity provider must have kept the delegation: same customer, this agent, the scope.
-    check checkDelegation(check delegatedClaims(token.access_token), subscription.sub);
+    // The identity provider must have kept the delegation: same customer, this agent, the scope,
+    // bound to this agent's DPoP key. If not (an older subscription, or the binding was switched
+    // off), retrying won't change it: end this permission and ask the customer again.
+    error? delegation = checkDelegation(check delegatedClaims(token.access_token), subscription.sub);
+    if delegation is error {
+        log:printWarn("The refreshed token is not the delegation this agent needs; asking for consent again",
+                subscriptionKey = subscriptionKey, reason = delegation.message());
+        string? stored = rotated ?: check openToken(sealedToken);
+        error? revoked = stored is string ? revokeRefreshToken(stored) : ();
+        if revoked is error {
+            log:printError("Could not revoke the digest agent's refresh token", 'error = revoked);
+        }
+        return askForConsentAgain(subscription.sub);
+    }
 
+    // DPoP: the token is bound to the agent's key, so the call proves possession of it (dpop.bal).
+    string proof = check dpopProof("GET", string `${transactionsApiUrl}/spending/summary`, token.access_token);
     SpendingSummary summary = check transactionsApi->/spending/summary(
-            {Authorization: string `Bearer ${token.access_token}`}, days = digestDays);
+            {Authorization: string `DPoP ${token.access_token}`, DPoP: proof}, days = digestDays);
     string digestId = check insertDigest(subscription.sub, summary);
     log:printInfo("Spending summary collected", subscriptionKey = subscriptionKey, digestId = digestId,
             categories = summary.categories.length());

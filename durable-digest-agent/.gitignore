@@ -4,3 +4,4 @@ Config.toml
 trace_enabled.bal
 # The subscription registry (H2 file DB): encrypted refresh tokens and digests
 data/
+# The DPoP signing key (dpopKeyFile, *.pem) is ignored by the root .gitignore.

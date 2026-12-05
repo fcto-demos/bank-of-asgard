@@ -23,6 +23,22 @@ import { useContext, useEffect, useState } from "react";
 import { BankAccountContext } from "../../../context/bank-account-provider";
 import { useAsgardeo } from "@asgardeo/react";
 import { ASSISTANT_TITLE, environmentConfig } from "../../../util/environment-util";
+import useDigestSubscription from "../../digest/use-digest-subscription";
+
+/**
+ * What the profile card says about the Daily digest, by subscription status.
+ * @type {Record<string, { text: string, button: string, color?: string }>}
+ */
+const DIGEST_STATUS = {
+  active: { text: "Active", button: "Open your digests", color: "#2e7d32" },
+  paused: { text: "Paused: no digests until you resume it.", button: "Manage" },
+  pending_consent: { text: "Waiting for your consent to read your spending summary.", button: "Finish setup" },
+  needs_reconsent: {
+    text: "Access expired: the agent can no longer read your spending summary, so your digests have stopped.",
+    button: "Renew access",
+    color: "#c62828",
+  },
+};
 
 const BankAccountCard = () => {
   const initialCreditCardState = {
@@ -35,6 +51,8 @@ const BankAccountCard = () => {
   const { getAccessToken } = useAsgardeo();
   const [txnSummary, setTxnSummary] = useState(/** @type {any} */ (null));
   const [provisioning, setProvisioning] = useState(false);
+  const { subscription } = useDigestSubscription();
+  const digestStatus = subscription ? DIGEST_STATUS[subscription.status] : undefined;
 
   const loadSummary = () =>
     getAccessToken()
@@ -186,9 +204,16 @@ const BankAccountCard = () => {
           <p style={{ fontSize: "14px", color: "#666", marginBottom: "10px" }}>
             An agent that summarises your last 7 days of spending, by category, every day.
           </p>
+          {digestStatus && subscription && (
+            <p style={{ fontSize: "14px", color: digestStatus.color ?? "#666", fontWeight: digestStatus.color ? 600 : 400, marginBottom: "10px" }}>
+              {subscription.status === "active"
+                ? `Active: every day at ${subscription.runTime} (${subscription.timeZone}).`
+                : digestStatus.text}
+            </p>
+          )}
           <div className="form-buttons">
             <button className="edit-button" onClick={() => navigate(ROUTES.DIGEST)}>
-              Set up your digest
+              {digestStatus?.button ?? "Set up your digest"}
             </button>
           </div>
         </div>

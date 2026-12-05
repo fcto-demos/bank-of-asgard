@@ -82,3 +82,6 @@ vm_deployment/
 
 # Deployment-specific Helm overrides (real hosts, client IDs) — see helm/boa-agents/README.md
 helm/boa-agents/values.local.yaml
+
+# Private keys anywhere in the repo (e.g. the digest agent's DPoP key generated in the wrong folder)
+*.pem
