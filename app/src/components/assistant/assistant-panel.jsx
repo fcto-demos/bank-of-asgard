@@ -19,7 +19,8 @@
 import { useState } from "react";
 import PropTypes from "prop-types";
 import { Box, FormControlLabel, Switch, Typography } from "@mui/material";
-import ShieldOutlinedIcon from "@mui/icons-material/ShieldOutlined";
+import LockIcon from "@mui/icons-material/Lock";
+import LockOpenOutlinedIcon from "@mui/icons-material/LockOpenOutlined";
 import ChatComponent from "../transactions/ChatComponent";
 import ResizableChatColumn from "../transactions/ResizableChatColumn";
 
@@ -55,7 +56,12 @@ const AssistantPanel = ({ title, subtitle, placeholder, suggestions, height, def
       control={<Switch size="small" checked={secured} onChange={handleSecuredToggle} />}
       label={
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
-          <ShieldOutlinedIcon sx={{ fontSize: 18, color: secured ? "primary.main" : "text.secondary" }} />
+          {/* A closed padlock when the gateway's guardrails are on, an open one when they're off. */}
+          {secured ? (
+            <LockIcon sx={{ fontSize: 18, color: "primary.main" }} />
+          ) : (
+            <LockOpenOutlinedIcon sx={{ fontSize: 18, color: "text.secondary" }} />
+          )}
           <Typography variant="body2" sx={{ fontWeight: 600 }}>
             {secured ? "Managed" : "Unmanaged"}
           </Typography>

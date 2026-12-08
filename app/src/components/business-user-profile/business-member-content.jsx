@@ -19,7 +19,7 @@
 import PropTypes from "prop-types";
 import { Box } from "@mui/material";
 import AssistantPanel from "../assistant/assistant-panel";
-import { DASHBOARD_PROMPTS } from "../assistant/prompts";
+import { BUSINESS_PROMPTS } from "../assistant/prompts";
 import TransactionInfoPanel from "../assistant/transaction-info-panel";
 
 /**
@@ -32,7 +32,7 @@ const BusinessMemberContent = ({ role }) => (
   <Box sx={{ display: "flex", gap: 3, alignItems: "flex-start", flexWrap: "wrap" }}>
     <AssistantPanel
       subtitle={`Business ${role.toLowerCase()} · branches, products and your account`}
-      suggestions={DASHBOARD_PROMPTS}
+      suggestions={BUSINESS_PROMPTS}
       height={640}
       defaultWidth={760}
     />

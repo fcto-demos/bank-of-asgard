@@ -31,6 +31,7 @@ import ManageUsers from "../components/business-user-profile/manage-users";
 import BusinessProfileCard from "../components/business-user-profile/business-profile-card";
 import useBusinessAccess from "../hooks/use-business-access";
 import { DashboardGreeting, DashboardLayout, DashboardOverview } from "./dashboard";
+import { BUSINESS_PROMPTS } from "../components/assistant/prompts";
 
 const MEMBER_ROLES = [ ROLES.MEMBER, ROLES.MANAGER, ROLES.AUDITOR ];
 
@@ -167,7 +168,7 @@ const BusinessProfilePage = () => {
           <Tab value={TABS.BUSINESS} label="Business profile" />
         </Tabs>
 
-        {tab === TABS.OVERVIEW && <DashboardOverview />}
+        {tab === TABS.OVERVIEW && <DashboardOverview suggestions={BUSINESS_PROMPTS} />}
 
         {/* Mounted once so the organization switch happens once, not on every tab change. */}
         {organizationId && (

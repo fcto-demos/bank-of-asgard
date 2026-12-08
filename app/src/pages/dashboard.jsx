@@ -24,7 +24,7 @@ import { IDENTITY_VERIFICATION_STATUS } from "../constants/app-constants";
 import { IdentityVerificationContext } from "../context/identity-verification-provider";
 import IdentityVerificationStatus from "../components/identity-verification/identity-verification-status";
 import AssistantPanel from "../components/assistant/assistant-panel";
-import { DASHBOARD_PROMPTS } from "../components/assistant/prompts";
+import { TRANSACTION_PROMPTS } from "../components/assistant/prompts";
 import AccountsCard from "../components/dashboard/accounts-card";
 import DigestStatusCard from "../components/dashboard/digest-status-card";
 import RecentTransactionsCard from "../components/dashboard/recent-transactions-card";
@@ -53,8 +53,11 @@ DashboardLayout.propTypes = {
   children: PropTypes.node,
 };
 
-/** The chat with the account cards beside it, as both dashboards show it. */
-export const DashboardOverview = () => {
+/**
+ * The chat with the account cards beside it, as both dashboards show it.
+ * @param {{ suggestions?: string[] }} props The example prompts (default: the personal list).
+ */
+export const DashboardOverview = ({ suggestions = TRANSACTION_PROMPTS }) => {
   const { summary, provisioning, provision } = useTransactionsSummary();
 
   return (
@@ -62,7 +65,7 @@ export const DashboardOverview = () => {
       <AssistantPanel
         subtitle="Transactions, savings goals, tax returns and branches"
         placeholder="Ask about your accounts, spending or branches…"
-        suggestions={DASHBOARD_PROMPTS}
+        suggestions={suggestions}
         height={640}
         defaultWidth={760}
       />
@@ -73,6 +76,10 @@ export const DashboardOverview = () => {
       </Box>
     </Box>
   );
+};
+
+DashboardOverview.propTypes = {
+  suggestions: PropTypes.arrayOf(PropTypes.string),
 };
 
 /** Greeting with the identity-verification state. */
