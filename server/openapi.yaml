@@ -45,12 +45,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /businesses:
+    get:
+      summary: List the businesses a customer can register for
+      description: |
+        The names of the active business organizations, for the business signup form. Public, because the
+        form is shown before sign-in; rate limited.
+      responses:
+        '200':
+          description: The business names, sorted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  businesses:
+                    type: array
+                    items:
+                      type: string
+        '502':
+          description: The identity provider could not be reached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /business-signup:
     post:
-      summary: Register a new user
+      summary: Register a new user for an existing business
       description: |
-        Creates a new user by passing in the required details. It internally calls an external SCIM2 API
-        using an access token retrieved via client credentials.
+        Creates the user for the business named by `businessName` (one of `GET /businesses`); unknown names are
+        refused with 400. The user joins the business, as a Member, at their first sign-in
+        (`POST /complete-signup`). `pending` is true when the account waits for approval (an IS workflow on
+        Add User).
       requestBody:
         required: true
         content:
@@ -66,6 +92,37 @@ paths:
                 $ref: '#/components/schemas/BusinessSignupResponse'
         '400':
           description: Signup failed or bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /complete-signup:
+    post:
+      security:
+        - bearerAuth: []
+      summary: Finish the signed-in user's signup
+      description: |
+        Called by the app after sign-in. For an account that isn't set up yet: assigns the signup roles,
+        seeds demo transactions (personal customers) or adds the user to their business as a Member (business
+        customers). Does nothing for an account that is already set up.
+      responses:
+        '200':
+          description: "`completed` is true when the account was set up by this call"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  completed:
+                    type: boolean
+        '401':
+          description: Missing, invalid, expired or logged-out token (checked with the identity provider's userinfo)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: The account could not be set up; the app tries again at the next sign-in
           content:
             application/json:
               schema:
@@ -103,9 +160,11 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
   /close-account:
     delete:
+      security:
+        - bearerAuth: []
       summary: Close or delete a user account
       description: |
-        Deletes a user account specified by the query parameter `userId` by invoking the SCIM2 API.
+        Deletes the signed-in user's own account (resolved from their token with SCIM2 `/Me`).
       responses:
         '200':
           description: Account removed successfully
@@ -119,11 +178,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid, expired or logged-out token (checked with the identity provider's userinfo)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /close-business-account:
     delete:
+      security:
+        - bearerAuth: []
       summary: Close or delete a business user account
       description: |
-        Deletes a business user account specified by the query parameter `userId` by invoking the SCIM2 API.
+        Deletes the signed-in user's own account, which also removes them from their business. The business stays.
       responses:
         '200':
           description: Account removed successfully
@@ -137,10 +204,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid, expired or logged-out token (checked with the identity provider's userinfo)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /business:
     get:
+      security:
+        - bearerAuth: []
       summary: Get business details
-      description: Returns details of the business
+      description: Returns the business registration number of the organization `organizationId`. Only for the business's administrators (members of its Business Administrator role).
+      parameters:
+        - name: organizationId
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9-]{1,64}$'
       responses:
         '200':
           description: Successful business detail retrieval
@@ -154,10 +236,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid, expired or logged-out token (checked with the identity provider's userinfo)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller is not an administrator of this business
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /business-update:
     patch:
+      security:
+        - bearerAuth: []
       summary: Update business details
-      description: Updates details of the business
+      description: "Adds or replaces (`operation`: `ADD` or `REPLACE`) the business registration number. Only for the business's administrators (members of its Business Administrator role)."
       requestBody:
         required: true
         content:
@@ -177,7 +273,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid, expired or logged-out token (checked with the identity provider's userinfo)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller is not an administrator of this business
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The signed-in customer's access token from the bank's web app (opaque), resolved with the identity provider's userinfo.
   schemas:
     HealthResponse:
       type: object
@@ -232,10 +345,10 @@ components:
       properties:
         message:
           type: string
-          example: User registered successfully
-        data:
-          type: object
-          description: Response data returned from the SCIM2 API.
+          example: Account registered successfully
+        pending:
+          type: boolean
+          description: True when the account waits for approval; the user can sign in once it is approved.
     BusinessSignupRequest:
       type: object
       required:
@@ -284,10 +397,10 @@ components:
       properties:
         message:
           type: string
-          example: Business user registered successfully
-        data:
-          type: object
-          description: Response data returned from the SCIM2 API.
+          example: Business account registered successfully
+        pending:
+          type: boolean
+          description: True when the account waits for approval; the user can sign in once it is approved.
     RiskRequest:
       type: object
       required:

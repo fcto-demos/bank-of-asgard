@@ -42,6 +42,7 @@ import BusinessProfilePage from "./pages/business-profile";
 import TransactionsPage from "./pages/transactions";
 import DigestPage from "./pages/digest";
 import DigestRenewBanner from "./components/digest/digest-renew-banner";
+import CompleteSignup from "./components/sign-up/complete-signup";
 import { CircularProgress } from "@mui/material";
 
 const App = () => {
@@ -182,6 +183,7 @@ const App = () => {
         </div>
       </header>
 
+      { isSignedIn && <CompleteSignup /> }
       { isSignedIn && <DigestRenewBanner /> }
 
       {/* TODO: Routing needs to be fixed with proper router guard and paths. Ex: Home and Profile pages */}

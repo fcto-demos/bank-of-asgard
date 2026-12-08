@@ -38,6 +38,8 @@ import { TransactionInfoPanel } from "./transactions";
 
 const GOLD = "#997029";
 
+const MEMBER_ROLES = [ ROLES.MEMBER, ROLES.MANAGER, ROLES.AUDITOR ];
+
 /**
  * @param {object} props
  * @param {(section: string) => void} props.setSiteSection
@@ -59,6 +61,9 @@ const BusinessProfilePage = ({ setSiteSection }) => {
   };
   const { flattenedProfile } = useUser();
   const [ organizationId, setOrganizationId ] = useState("");
+  // The customer's role in their business (from the server), `null` when they have none there
+  // yet, `undefined` while it loads.
+  const [ businessRole, setBusinessRole ] = useState(/** @type {string | null | undefined} */ (undefined));
   const scopes = "openid profile internal_login internal_org_application_mgt_update internal_org_application_mgt_delete internal_org_application_mgt_create internal_org_application_mgt_view internal_org_user_mgt_update internal_org_user_mgt_delete internal_org_user_mgt_list internal_org_user_mgt_create internal_org_user_mgt_view internal_org_idp_view internal_org_idp_delete internal_org_idp_update internal_org_idp_create internal_org_role_mgt_delete internal_org_role_mgt_create internal_org_role_mgt_update internal_org_role_mgt_view";
   const request = (/** @type {object} */ requestConfig) =>
     http.request(requestConfig)
@@ -99,6 +104,9 @@ const BusinessProfilePage = ({ setSiteSection }) => {
     }).then((response) => {
       if (response.data?.organizationId) {
         setOrganizationId(response.data.organizationId);
+        setBusinessRole(response.data.role ?? null);
+      } else {
+        setBusinessRole(null);
       }
     });
   }, [isSignedIn, flattenedProfile, userInfo]);
@@ -153,14 +161,25 @@ const BusinessProfilePage = ({ setSiteSection }) => {
     return;
   }
 
+  // Users created inside the business carry their role in their own profile; customers who
+  // registered for a business get theirs from the server.
+  const memberRole = [ userInfo.role, businessRole ].find((role) => MEMBER_ROLES.includes(role ?? "")) ?? null;
+  const isBusinessAdmin = userInfo.role === ROLES.ADMINISTRATOR || businessRole === ROLES.ADMINISTRATOR;
+  const roleLoading = !memberRole && !isBusinessAdmin && businessRole === undefined && !!userInfo.businessName;
+
   return (
     <>
       {isIdentityVerificationEnabled && <IdentityVerificationStatus />}
       <section className="about_section layout_padding">
         <div className="container-fluid">
           {userInfo && userInfo.accountType === ACCOUNT_TYPES.BUSINESS && (
-            [ ROLES.MEMBER, ROLES.MANAGER, ROLES.AUDITOR ].includes(userInfo.role) ? (
-              <BusinessMemberContent setSiteSection={ setSiteSection } role={userInfo.role}/>
+            memberRole ? (
+              <BusinessMemberContent setSiteSection={ setSiteSection } role={memberRole}/>
+            ) : roleLoading ? null : !isBusinessAdmin ? (
+              <Typography sx={{ my: 4 }}>
+                We&apos;re setting up your access to {userInfo.businessName || "your business"}. If this
+                message stays, please contact the bank.
+              </Typography>
             ) : (
               <>
               {showEditForm && userInfo ? (

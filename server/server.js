@@ -25,8 +25,8 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { getAccessToken, getOrganizationToken, requireBearer } from "./middleware/auth.js";
-import { addUserToAdminRole, addUserToRole, assignUserToOrgRole, changeUserOrgRole, createOrganization, deleteOrganization, getAdminRoleIdInOrganization, getOrganizationId, getRoleIdByName, getUserIdInOrganization, isBusinessNameAvailable } from "./controllers/business.js"
+import { getAccessToken, getProvisioningToken, requireBearer } from "./middleware/auth.js";
+import { addUserToRole, assertBusinessAdmin, assignUserToOrgRole, BUSINESS_JOIN_ROLE, changeUserOrgRole, ForbiddenError, getBusinessRole, getOrganization, getOrganizationId, getRoleIdByName, listBusinesses, shareUserWithBusiness, waitForUserInOrganization } from "./controllers/business.js";
 import { agent, IDP_BASE_URL, IDP_BASE_URL_SCIM2, GEO_API_KEY, HOST, PORT, TRANSACTIONS_API_URL, TRUST_PROXY, USER_STORE_NAME, TRANSACTIONS_ROLE_NAME, TAXPAYER_ROLE_NAME, VITE_REACT_APP_CLIENT_BASE_URL } from "./config.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -71,6 +71,7 @@ const limiterDefaults = { standardHeaders: "draft-8", legacyHeaders: false };
 const generalLimiter = rateLimit({ ...limiterDefaults, windowMs: 60 * 1000, limit: 300 });
 const signupLimiter = rateLimit({ ...limiterDefaults, windowMs: 60 * 60 * 1000, limit: 10 });
 const riskLimiter = rateLimit({ ...limiterDefaults, windowMs: 60 * 1000, limit: 30 });
+const businessesLimiter = rateLimit({ ...limiterDefaults, windowMs: 60 * 1000, limit: 30 });
 
 app.use(generalLimiter);
 app.use(cors(corsOptions));
@@ -176,91 +177,112 @@ const assignSignupRoles = async (userId, route) => {
   }
 };
 
+// Account creation may need approval (an IS workflow on Add User): IS then answers 202 and
+// creates the user only once someone approves. So signup only creates the user; the rest (signup
+// roles, demo transactions, joining the business) happens at the first sign-in, in
+// /complete-signup, whether or not approval was needed.
+const signupAnswer = (response, accountLabel) => {
+  const pending = response.status === 202;
+  return {
+    message: pending
+      ? `${accountLabel} registration submitted. You can sign in once it is approved.`
+      : `${accountLabel} registered successfully`,
+    pending,
+  };
+};
+
+const sendSignupError = (res, error, route) => {
+  const asgardeoError = error.response?.data;
+  logger.error({ status: error.response?.status, asgardeoError, message: error.message }, `${route} failed`);
+  res.status(error.response?.status || 400).json({ error: asgardeoError || error.message || "Signup failed" });
+};
+
 app.post("/signup", signupLimiter, async (req, res) => {
   try {
     const response = await createUser(req.body);
-    res.json({ message: "User registered successfully", data: response.data });
-
-    // Asynchronously assign the signup roles and seed transaction data
-    const userId = response.data?.id;
-    if (userId) {
-      await assignSignupRoles(userId, "POST /signup");
-
-      try {
-        const token = await getAccessToken();
-        await axios.post(
-          `${TRANSACTIONS_API_URL}/admin/provision`,
-          { user_sub: userId },
-          { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } }
-        );
-        logger.info({ userId }, "POST /signup: transactions provisioned");
-      } catch (provisionError) {
-        logger.warn({ userId, message: provisionError.message }, "POST /signup: failed to provision transactions");
-      }
-    }
+    res.json(signupAnswer(response, "Account"));
   } catch (error) {
-    const asgardeoError = error.response?.data;
-    logger.error({
-      status: error.response?.status,
-      asgardeoError,
-      message: error.message,
-    }, "POST /signup failed");
-    res.status(error.response?.status || 400).json({ error: asgardeoError || error.message || "Signup failed" });
+    sendSignupError(res, error, "POST /signup");
   }
 });
 
-app.post("/business-signup", async (req, res) => {
+// The businesses a customer can register for, for the signup form. Public (the form is shown
+// before sign-in), so it answers names only.
+app.get("/businesses", businessesLimiter, async (req, res) => {
+  try {
+    const businesses = await listBusinesses();
+    res.json({ businesses: businesses.map((business) => business.name).sort((x, y) => x.localeCompare(y)) });
+  } catch (error) {
+    logger.error({ status: error.response?.status, message: error.message }, "GET /businesses failed");
+    res.status(502).json({ error: "Could not load the businesses" });
+  }
+});
+
+// Registers a customer for an existing business (created by the bank in the console). They join
+// it, as a Member, at their first sign-in (/complete-signup).
+app.post("/business-signup", signupLimiter, async (req, res) => {
   try {
     const { businessName, username } = req.body;
     logger.info({ businessName, username }, "POST /business-signup: started");
-
     try {
-      const available = await isBusinessNameAvailable(businessName);
-      if (!available) {
-        logger.warn({ businessName }, "POST /business-signup: business name already taken");
-        return res.status(400).json({ error: "Business name is already taken" });
+      await getOrganizationId(businessName);
+    } catch (error) {
+      if (error instanceof ForbiddenError) {
+        return res.status(400).json({ error: "Unknown business" });
       }
-    } catch (nameCheckError) {
-      logger.warn({ businessName, error: nameCheckError.message }, "POST /business-signup: name check failed, proceeding anyway");
+      throw error;
     }
-
-    const userResponse = await createUser(req.body);
-    // Return a response and asynchronously continue with the remaining operations
-    res.json({
-      message: "Business user registered successfully",
-      user: userResponse.data
-    });
-
-    const creatorId = userResponse.data.id;
-    logger.debug({ creatorId, businessName }, "POST /business-signup: creating organization");
-    
-    await assignSignupRoles(creatorId, "POST /business-signup");
-
-    const orgResponse = await createOrganization(businessName, creatorId, username);
-    const organizationId = orgResponse.data.id;
-    logger.debug({ organizationId }, "POST /business-signup: organization created");
-
-    const orgUserId = await getUserIdInOrganization(organizationId, username);
-    logger.debug({ orgUserId }, "POST /business-signup: resolved org user ID");
-    const adminRoleId = await getAdminRoleIdInOrganization(organizationId);
-    logger.debug({ adminRoleId }, "POST /business-signup: resolved admin role ID");
-    addUserToAdminRole(organizationId, adminRoleId, orgUserId);
-    logger.info({ organizationId, orgUserId }, "POST /business-signup: user assigned to admin role");
+    const response = await createUser(req.body);
+    res.json(signupAnswer(response, "Business account"));
   } catch (error) {
-    const asgardeoError = error.response?.data;
-    logger.error({
-      status: error.response?.status,
-      asgardeoError,
-      message: error.message,
-      stack: error.stack,
-    }, "POST /business-signup failed");
-    if (!res.headersSent) {
-      res.status(error.response?.status || 400).json({ error: asgardeoError || error.message || "Business signup failed" });
-    }
+    sendSignupError(res, error, "POST /business-signup");
   }
 });
 
+// Finishes a signup at the user's first sign-in: the signup roles, demo transactions for personal
+// customers, and joining their business for business customers. It runs once: the signup role
+// TRANSACTIONS_ROLE_NAME, which users can't give themselves, marks it done, and is assigned last
+// so that a failed run is retried at the next sign-in.
+app.post("/complete-signup", requireBearer, async (req, res) => {
+  const route = "POST /complete-signup";
+  try {
+    const me = await axios.get(`${IDP_BASE_URL_SCIM2}/Me`, {
+      headers: { Authorization: `Bearer ${req.token}`, Accept: "application/scim+json" },
+      httpsAgent: agent,
+    });
+    const user = me.data;
+    if ((user.roles || []).some((role) => role.display === TRANSACTIONS_ROLE_NAME)) {
+      return res.json({ completed: false });
+    }
+    const custom = user["urn:scim:schemas:extension:custom:User"] || {};
+    logger.info({ userId: user.id, accountType: custom.accountType }, `${route}: finishing signup`);
 
+    if (custom.accountType === "Business" && custom.businessName) {
+      const organizationId = await getOrganizationId(custom.businessName);
+      await shareUserWithBusiness(user.id, organizationId, BUSINESS_JOIN_ROLE);
+      const orgUser = await waitForUserInOrganization(organizationId, user.userName);
+      logger.info({ organizationId, orgUserId: orgUser.id, role: BUSINESS_JOIN_ROLE }, `${route}: user added to the business`);
+    } else {
+      try {
+        const token = await getProvisioningToken();
+        await axios.post(
+          `${TRANSACTIONS_API_URL}/admin/provision`,
+          { user_sub: user.id },
+          { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } }
+        );
+        logger.info({ userId: user.id }, `${route}: transactions provisioned`);
+      } catch (provisionError) {
+        logger.warn({ userId: user.id, message: provisionError.message }, `${route}: failed to provision transactions`);
+      }
+    }
+
+    await assignSignupRoles(user.id, route);
+    res.json({ completed: true });
+  } catch (error) {
+    logger.error({ status: error.response?.status, message: error.message }, `${route} failed`);
+    res.status(502).json({ error: "Could not finish setting up your account" });
+  }
+});
 
 // IP geolocation request
 app.post("/risk", riskLimiter, async (req, res) => {
@@ -289,96 +311,50 @@ app.post("/risk", riskLimiter, async (req, res) => {
   }
 });
 
+/** Deletes the signed-in user (resolved from their own token with /scim2/Me). */
 async function deleteUser(req) {
-
   const token = await getAccessToken();
-  const userAccessToken = req.token;
-
   const me = await axios.get(`${IDP_BASE_URL_SCIM2}/Me`, {
-    headers: {
-      Authorization: `Bearer ${userAccessToken}`,
-      Accept: "application/scim+json"
-    },
-    httpsAgent: agent
+    headers: { Authorization: `Bearer ${req.token}`, Accept: "application/scim+json" },
+    httpsAgent: agent,
   });
-
   const scimId = me.data?.id;
   if (!scimId) {
-    return res.status(500).json({ error: "Could not resolve SCIM user id" });
+    throw new Error("Could not resolve the SCIM user id");
   }
-
-  const response = await axios.delete(
-    `${IDP_BASE_URL_SCIM2}/Users/${scimId}`,
-    {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "*/*",
-      },
-      httpsAgent: agent, // Attach the custom agent
-    }
-  );
-  return response;
+  return axios.delete(`${IDP_BASE_URL_SCIM2}/Users/${scimId}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "*/*" },
+    httpsAgent: agent,
+  });
 }
+
+/** Answers 403 for ForbiddenError, otherwise the given status and message. */
+const sendError = (res, error, status, message) => {
+  if (error instanceof ForbiddenError) {
+    return res.status(403).json({ error: "Only the business's administrators can do this" });
+  }
+  return res.status(status).json({ error: message });
+};
 
 app.delete("/close-account", requireBearer, async (req, res) => {
   try {
-    const response = deleteUser(req);
-    if (response.status == 204) {
-      res.json({
-        message: "Account removed successfully",
-        data: response.data,
-      });
-    }
+    const response = await deleteUser(req);
+    res.json({ message: "Account removed successfully", data: response.data });
   } catch (error) {
-    console.log("SCIM2 API Error:", error.detail || error.message);
-    res
-      .status(400)
-      .json({ error: error.detail || "An error occurred while deleting user" });
+    logger.warn({ status: error.response?.status, message: error.message }, "DELETE /close-account failed");
+    res.status(400).json({ error: "An error occurred while deleting user" });
   }
 });
 
+// Closing a business account removes the customer, not the business: IS also removes their
+// copy inside the business.
 app.delete("/close-business-account", requireBearer, async (req, res) => {
-  
   try {
-    const organizationName = req.query.businessName;
-    const orgId = await getOrganizationId(organizationName);
-    const businessDeletionStatus = await deleteOrganization(orgId);
-    const deletionResponse = await deleteUser(req);
-    if (businessDeletionStatus == 204 && deletionResponse.status == 204) {
-      res.json({
-        message: "Business account removed successfully"
-      });
-    }
+    await deleteUser(req);
+    res.json({ message: "Business account removed successfully" });
   } catch (error) {
-    console.log("Error:", error.detail || error.message);
-    res
-      .status(400)
-      .json({ error: error.detail || "An error occurred while deleting business user" });
-  }
-});
-
-app.post("/org-server-api", requireBearer, async (req, res) => {
-  try {
-    const { organizationId, method, path, data, params } = req.body;
-    if (!organizationId || !method || !path) {
-      return res.status(400).json({ error: "organizationId, method, and path are required" });
-    }
-    const token = await getOrganizationToken(organizationId);
-    const response = await axios({
-      method,
-      url: `${IDP_BASE_URL}/o/${path}`,
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json" },
-      data,
-      params,
-      httpsAgent: agent,
-    });
-    if (response.status === 204 || response.data === undefined || response.data === "") {
-      return res.sendStatus(response.status);
-    }
-    res.status(response.status).json(response.data);
-  } catch (error) {
-    const status = error.response?.status || 500;
-    res.status(status).json(error.response?.data || { error: error.message });
+    logger.warn({ status: error.response?.status, message: error.message }, "DELETE /close-business-account failed");
+    res.status(400).json({ error: "An error occurred while deleting business user" });
   }
 });
 
@@ -388,10 +364,11 @@ app.post("/change-org-role", requireBearer, async (req, res) => {
     if (!organizationId || !userId || !newRoleName) {
       return res.status(400).json({ error: "organizationId, userId, and newRoleName are required" });
     }
+    await assertBusinessAdmin(organizationId, req.token);
     await changeUserOrgRole(organizationId, userId, oldRoleName || null, newRoleName);
     res.json({ message: "Role updated successfully" });
   } catch (error) {
-    res.status(500).json({ error: error.message || "Failed to change role" });
+    sendError(res, error, 500, "Failed to change role");
   }
 });
 
@@ -401,10 +378,11 @@ app.post("/assign-org-role", requireBearer, async (req, res) => {
     if (!organizationId || !userId || !roleName) {
       return res.status(400).json({ error: "organizationId, userId, and roleName are required" });
     }
+    await assertBusinessAdmin(organizationId, req.token);
     await assignUserToOrgRole(organizationId, userId, roleName);
     res.json({ message: "Role assigned successfully" });
   } catch (error) {
-    res.status(500).json({ error: error.message || "Failed to assign role" });
+    sendError(res, error, 500, "Failed to assign role");
   }
 });
 
@@ -415,102 +393,67 @@ app.get("/organization-id", requireBearer, async (req, res) => {
       return res.status(400).json({ error: "businessName is required" });
     }
     const organizationId = await getOrganizationId(businessName);
-    res.json({ organizationId });
-  } catch (error) {
-    res.status(404).json({ error: error.message || "Organization not found" });
-  }
-});
-
-app.get("/business", async (req, res) => {
-  
-  try {
-    const organizationId = req.query.organizationId;
-    const token = await getAccessToken();
-    const response = await axios.get(
-    `${IDP_BASE_URL}/api/server/v1/organizations/${organizationId}`,
-    {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-      },
-      httpsAgent: agent,
+    // A business the caller isn't in is "not found", so they learn nothing about it.
+    const role = await getBusinessRole(organizationId, req.token);
+    if (!role) {
+      return res.status(404).json({ error: "Organization not found" });
     }
-  );
-
-  const businessRegistrationAttribute = (response.data.attributes || []).find(attr => attr.key === "business-registration-number");
-  const businessRegNumber = businessRegistrationAttribute ? businessRegistrationAttribute.value : null;
-
-  if (response.status === 200) {
-    res.json({
-      "businessRegistrationNumber": businessRegNumber
-    });
-  }
+    res.json({ organizationId, role });
   } catch (error) {
-    console.log("Business API Error:", error.detail || error.message);
-    res
-      .status(400)
-      .json({ error: error.detail || "An error occurred while fetching business details" });
+    if (!(error instanceof ForbiddenError)) {
+      logger.warn({ status: error.response?.status, message: error.message }, "GET /organization-id failed");
+    }
+    res.status(404).json({ error: "Organization not found" });
   }
 });
 
-app.patch("/business-update", async (req, res) => {
+app.get("/business", requireBearer, async (req, res) => {
   try {
-    const organizationId = req.body.organizationId;
-    const newBusinessRegistrationNumber = req.body.businessRegistrationNumber;
-    const operation = req.body.operation
+    await assertBusinessAdmin(req.query.organizationId, req.token);
+    const organization = await getOrganization(req.query.organizationId);
+    const attribute = (organization.attributes || []).find((attr) => attr.key === "business-registration-number");
+    res.json({ businessRegistrationNumber: attribute ? attribute.value : null });
+  } catch (error) {
+    logger.warn({ status: error.response?.status, message: error.message }, "GET /business failed");
+    sendError(res, error, 400, "An error occurred while fetching business details");
+  }
+});
 
-    if (!organizationId || !newBusinessRegistrationNumber) {
+app.patch("/business-update", requireBearer, async (req, res) => {
+  try {
+    const { organizationId, businessRegistrationNumber, operation } = req.body;
+    if (!organizationId || typeof businessRegistrationNumber !== "string" || !businessRegistrationNumber) {
       return res.status(400).json({ error: "Missing organizationId or business details in request" });
     }
+    if (operation !== "ADD" && operation !== "REPLACE") {
+      return res.status(400).json({ error: "operation must be ADD or REPLACE" });
+    }
+    await assertBusinessAdmin(organizationId, req.token);
 
     const token = await getAccessToken();
-
     const response = await axios.patch(
       `${IDP_BASE_URL}/api/server/v1/organizations/${organizationId}`,
-      [
-        {
-          operation,
-          path: "/attributes/business-registration-numberr",
-          value: newBusinessRegistrationNumber
-        }
-      ],
+      [{ operation, path: "/attributes/business-registration-number", value: businessRegistrationNumber }],
       {
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Authorization: `Bearer ${token}`
-        },
-        httpsAgent: agent
+        headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
+        httpsAgent: agent,
       }
     );
-
-    if (response.status === 200) {
-      res.json({
-        message: "Business details updated successfully",
-        data: response.data
-      });
-    } else {
-      res.status(response.status).json({ error: "Failed to update business details" });
-    }
+    res.json({ message: "Business details updated successfully", data: response.data });
   } catch (error) {
-    console.error("Organization PATCH API Error:", error.response?.data || error.message);
-    res.status(400).json({
-      error: error.response?.data || "An error occurred while updating the business"
-    });
+    logger.warn({ status: error.response?.status, detail: error.response?.data }, "PATCH /business-update failed");
+    sendError(res, error, 400, "An error occurred while updating the business");
   }
 });
 
 app.post("/reprovision", requireBearer, async (req, res) => {
   try {
-    const userInfo = await axios.get(`${IDP_BASE_URL}/oauth2/userinfo`, {
-      headers: { Authorization: `Bearer ${req.token}` },
-      httpsAgent: agent,
-    });
-    const sub = userInfo.data.sub;
+    // requireBearer resolved the user with the identity provider.
+    const sub = req.user.sub;
     if (!sub) {
       return res.status(400).json({ error: "Could not resolve user identity" });
     }
-    const adminToken = await getAccessToken();
+    const adminToken = await getProvisioningToken();
     await axios.post(
       `${TRANSACTIONS_API_URL}/admin/provision`,
       { user_sub: sub, num_transactions: 60 },
@@ -526,15 +469,12 @@ app.post("/reprovision", requireBearer, async (req, res) => {
 
 app.get("/transactions-summary", requireBearer, async (req, res) => {
   try {
-    const userInfo = await axios.get(`${IDP_BASE_URL}/oauth2/userinfo`, {
-      headers: { Authorization: `Bearer ${req.token}` },
-      httpsAgent: agent,
-    });
-    const sub = userInfo.data.sub;
+    // requireBearer resolved the user with the identity provider.
+    const sub = req.user.sub;
     if (!sub) {
       return res.json({ total: 0, recent: [], monthly_counts: {} });
     }
-    const adminToken = await getAccessToken();
+    const adminToken = await getProvisioningToken();
     const response = await axios.get(`${TRANSACTIONS_API_URL}/admin/transactions`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       params: { user_sub: sub, limit: 5 },

@@ -22,7 +22,8 @@ import Paper from '@mui/material/Paper';
 import { useEffect } from 'react';
 import PropTypes from 'prop-types';
 import { environmentConfig } from '../../util/environment-util';
-import { useUser } from '@asgardeo/react';
+import { useAsgardeo, useUser } from '@asgardeo/react';
+import axios from 'axios';
 import { useHttpSwitch } from '../../sdk/httpSwitch';
 import { Box, CircularProgress, IconButton, MenuItem, Select, TextField } from '@mui/material';
 import DeleteIcon from "@mui/icons-material/Delete";
@@ -170,6 +171,7 @@ const ListUsers = ({ organizationId }) => {
   }
 
   const httpSwitch = useHttpSwitch();
+  const { getAccessToken } = useAsgardeo();
 
   useEffect(() => {
     const requestConfig = {
@@ -290,10 +292,12 @@ const ListUsers = ({ organizationId }) => {
     }
 
     if (currentRoleId) {
-      await httpSwitch.request({
+      // The bank's server checks that the signed-in customer owns this business, so it gets
+      // their own token, not the organization-switched one.
+      await axios.request({
         method: "POST",
         url: `${environmentConfig.API_SERVICE_URL}/change-org-role`,
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await getAccessToken()}` },
         data: {
           organizationId,
           userId: selectedUser.id,

@@ -17,16 +17,40 @@
  */
 
 import axios from "axios";
-import { agent, CLIENT_ID, CLIENT_SECRET, TOKEN_ENDPOINT } from "../config.js";
+import { agent, CLIENT_ID, CLIENT_SECRET, IDP_BASE_URL, TOKEN_ENDPOINT } from "../config.js";
 
-// In-memory storage for token data
-let tokenData = {
-  access_token: null,
-  scope: null,
-  token_type: null,
-  expires_in: null,
-  expires_at: null, // expiration time to request new token
-};
+// Client-credentials tokens, one per scope set: each caller gets only the scopes it needs, so a
+// token sent to one service can't be replayed against another API (e.g. a transactions-api
+// token can't call SCIM).
+/** @type {Record<string, { access_token: string, scope: string, expires_at: number }>} */
+const tokenCache = {};
+
+// Renew a little before expiry, so a token never expires in flight.
+const EXPIRY_MARGIN_SECONDS = 30;
+
+/**
+ * The root-organization admin APIs this server calls, and nothing more:
+ * - SCIM users: create (signup), delete (close account)
+ * - SCIM roles: find a role, add a user to it (signup roles)
+ * - organizations: list and read the businesses, update their registration number. The bank
+ *   creates businesses in the console: this server never creates or deletes one.
+ */
+export const ADMIN_SCOPES =
+  "internal_user_mgt_create internal_user_mgt_delete " +
+  "internal_role_mgt_view internal_role_mgt_users_update " +
+  "internal_organization_view internal_organization_update";
+
+/** Sharing a new business customer into the business they registered for (POST /users/share). */
+export const SHARING_SCOPES = "internal_user_share";
+
+/**
+ * The APIs this server calls inside a business organization (organization_switch token):
+ * find a user, find a role, add or move a user between roles.
+ */
+export const ORG_SCOPES = "internal_org_user_mgt_list internal_org_role_mgt_view internal_org_role_mgt_update";
+
+/** transactions-api's admin endpoints (/admin/provision, /admin/transactions), and nothing else. */
+export const PROVISIONING_SCOPES = "admin_provision";
 
 // In-memory storage for organization token data
 let orgTokenCache = {};
@@ -36,27 +60,22 @@ export const getAuthHeader = () => {
   return "Basic " + Buffer.from(authString).toString("base64");
 };
 
-// Get a new token if expired or not available
-export const getAccessToken = async () => {
-  const currentTime = Math.floor(Date.now() / 1000); // Current time in seconds
-
-  if (
-    tokenData.access_token &&
-    tokenData.expires_at &&
-    currentTime < tokenData.expires_at
-  ) {
-    console.log(
-      `Using cached access token. Expires in ${
-        tokenData.expires_at - currentTime
-      } seconds.`
-    );
-    return tokenData.access_token;
+/**
+ * A client-credentials token for the given scopes, cached until shortly before it expires.
+ * @param {string} [scope] Space-separated scopes; the SCIM/organization admin scopes by default.
+ * @returns {Promise<string>}
+ */
+export const getAccessToken = async (scope = ADMIN_SCOPES) => {
+  const currentTime = Math.floor(Date.now() / 1000);
+  const cached = tokenCache[scope];
+  if (cached && currentTime < cached.expires_at) {
+    return cached.access_token;
   }
 
   try {
     const response = await axios.post(
       TOKEN_ENDPOINT,
-      "grant_type=client_credentials&scope=internal_user_mgt_create internal_user_mgt_delete internal_user_mgt_update internal_user_mgt_view internal_organization_create internal_organization_view internal_organization_update internal_organization_delete internal_org_role_mgt_view internal_org_role_mgt_update internal_role_mgt_users_update internal_role_mgt_view admin_provision internal_org_application_mgt_view internal_org_application_mgt_update internal_org_idp_view internal_org_idp_create internal_org_idp_update internal_org_idp_delete",
+      new URLSearchParams({ grant_type: "client_credentials", scope }).toString(),
       {
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -66,30 +85,29 @@ export const getAccessToken = async () => {
       }
     );
 
-    const issuedAt = Math.floor(Date.now() / 1000); // Current timestamp in seconds
-    const expiresIn = response.data.expires_in; // Token validity duration in seconds
-
-    // Store the new token data with exact expiration time
-    tokenData = {
+    const issuedAt = Math.floor(Date.now() / 1000);
+    tokenCache[scope] = {
       access_token: response.data.access_token,
       scope: response.data.scope,
-      token_type: response.data.token_type,
-      expires_in: expiresIn,
-      expires_at: issuedAt + expiresIn, // Exact expiration timestamp
+      expires_at: issuedAt + response.data.expires_in - EXPIRY_MARGIN_SECONDS,
     };
-
-    console.log(
-      `New access token received. Expires at ${new Date(
-        tokenData.expires_at * 1000
-      ).toISOString()}`
-    );
-    console.log(`[getAccessToken] Granted scopes: ${tokenData.scope}`);
-    return tokenData.access_token;
+    console.log(`[getAccessToken] New token, granted scopes: ${response.data.scope}`);
+    return response.data.access_token;
   } catch (error) {
-    console.log("Error fetching token:", error);
+    // Never log the error object itself: it carries the request, including the Basic
+    // Authorization header (this app's client secret).
+    console.log(
+      `Error fetching token: HTTP ${error.response?.status ?? "no response"}`,
+      error.response?.data?.error ?? error.message
+    );
     throw new Error("Failed to get access token");
   }
 };
+
+/** A token for transactions-api's admin endpoints only (`admin_provision`). */
+export const getProvisioningToken = () => getAccessToken(PROVISIONING_SCOPES);
+
+export const getSharingToken = () => getAccessToken(SHARING_SCOPES);
 
 export const getOrganizationToken = async (switchingOrganizationId) => {
 
@@ -118,10 +136,7 @@ export const getOrganizationToken = async (switchingOrganizationId) => {
     params.append("grant_type", "organization_switch");
     params.append("token", rootToken);
     params.append("switching_organization", switchingOrganizationId);
-    params.append(
-      "scope",
-      "internal_org_role_mgt_view internal_org_role_mgt_update internal_org_user_mgt_create internal_org_user_mgt_list internal_org_user_mgt_view internal_org_application_mgt_view internal_org_application_mgt_update internal_org_application_mgt_create internal_org_idp_view internal_org_idp_create internal_org_idp_update internal_org_idp_delete"
-    );
+    params.append("scope", ORG_SCOPES);
 
     const response = await axios.post(
       TOKEN_ENDPOINT,
@@ -151,7 +166,12 @@ export const getOrganizationToken = async (switchingOrganizationId) => {
 
       return response.data.access_token;
   } catch (error) {
-    console.log("Error fetching organization token:", error);
+    // Never log the error object: its request carries the Basic Authorization header (client
+    // secret) and, in the body, the admin token being switched.
+    console.log(
+      `Error fetching organization token: HTTP ${error.response?.status ?? "no response"}`,
+      error.response?.data?.error ?? error.message
+    );
     throw new Error("Failed to get organization token");
   }
 };
@@ -164,7 +184,15 @@ function unauthorized(res, code, desc) {
   return res.status(401).json({ error: desc });
 }
 
-export function requireBearer(req, res, next) {
+/**
+ * Requires a valid access token from the bank's web app, and identifies its user.
+ *
+ * The token is opaque, so it is resolved with the identity provider's userinfo endpoint:
+ * expired, revoked or logged-out tokens (SSO-session binding) are refused at once. Sets
+ * `req.token` and `req.user = { sub }`. Routes that act on a resource must still check that
+ * `req.user.sub` may act on it.
+ */
+export async function requireBearer(req, res, next) {
   const auth = req.get('authorization'); // case-insensitive
   if (!auth) {
     return unauthorized(res, 'invalid_request', 'Missing Authorization header');
@@ -175,7 +203,24 @@ export function requireBearer(req, res, next) {
     return unauthorized(res, 'invalid_request', 'Malformed Authorization header');
   }
 
-  req.token = parts[1];
-  next();
+  try {
+    const userInfo = await axios.get(`${IDP_BASE_URL}/oauth2/userinfo`, {
+      headers: { Authorization: `Bearer ${parts[1]}` },
+      httpsAgent: agent,
+      timeout: 10000,
+    });
+    const sub = userInfo.data?.sub;
+    if (typeof sub !== 'string' || sub === '') {
+      return unauthorized(res, 'invalid_token', 'The token does not identify a user');
+    }
+    req.token = parts[1];
+    req.user = { sub };
+    next();
+  } catch (error) {
+    if (error.response?.status === 401 || error.response?.status === 403) {
+      return unauthorized(res, 'invalid_token', 'The token is invalid or expired');
+    }
+    // The identity provider could not be reached: not the caller's fault.
+    return res.status(503).json({ error: 'Could not verify the token' });
+  }
 }
-

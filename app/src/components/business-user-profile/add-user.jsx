@@ -24,7 +24,8 @@ import { environmentConfig } from "../../util/environment-util";
 import { getPasswordPolicy } from "../../api/server-configurations";
 import PasswordField from "../common/password-field";
 import { useHttpSwitch } from "../../sdk/httpSwitch";
-import { useUser } from "@asgardeo/react";
+import { useAsgardeo, useUser } from "@asgardeo/react";
+import axios from "axios";
 
 /**
  * @param {object} props
@@ -34,6 +35,7 @@ import { useUser } from "@asgardeo/react";
 const AddUser = ({ onCancel, organizationId }) => {
   const { enqueueSnackbar } = useSnackbar();
   const httpSwitch = useHttpSwitch();
+  const { getAccessToken } = useAsgardeo();
   const [ passwordValidationRules, setPasswordValidationRules ] = useState({});
   const [ isNewPasswordValid, setIsNewPasswordValid ] = useState(false);
   const [ passwordOption, setPasswordOption ] = useState("invite");
@@ -123,10 +125,12 @@ const AddUser = ({ onCancel, organizationId }) => {
       });
 
       if (response.status === 201) {
-        await httpSwitch.request({
+        // The bank's server checks that the signed-in customer owns this business, so it gets
+        // their own token, not the organization-switched one.
+        await axios.request({
             method: "POST",
             url: `${environmentConfig.API_SERVICE_URL}/assign-org-role`,
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${await getAccessToken()}` },
             data: { organizationId, userId: response.data.id, roleName: "Member" },
           });
         enqueueSnackbar("User created successfully", { variant: "success" });

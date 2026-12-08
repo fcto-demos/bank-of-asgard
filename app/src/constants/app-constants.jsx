@@ -43,6 +43,7 @@ export const ACCOUNT_TYPES = {
 }
 
 export const ROLES = {
+    ADMINISTRATOR: "Business Administrator",
     MEMBER: "Member",
     MANAGER: "Manager",
     AUDITOR: "Auditor"

@@ -21,6 +21,7 @@ import { useEffect, useState } from "react";
 import { environmentConfig } from "../../util/environment-util";
 import { enqueueSnackbar } from "notistack";
 import axios from "axios";
+import { useAsgardeo } from "@asgardeo/react";
 
 /**
  * @param {object} props
@@ -32,12 +33,16 @@ const BusinessProfileCard = ({ userInfo, organizationId }) => {
   const [metadata, setMetadata] = useState(/** @type {any} */ (null));
   const [isEditing, setIsEditing] = useState(false);
   const [businessRegNo, setBusinessRegNo] = useState("");
+  const { getAccessToken } = useAsgardeo();
+  // The bank's server only answers the business's owner, identified by their own token.
+  const authHeaders = async () => ({ Authorization: `Bearer ${await getAccessToken()}` });
 
   const fetchMetadata = async () => {
     if (metadata) return;
     try {
       const response = await axios.get(
-        `${environmentConfig.API_SERVICE_URL}/business?organizationId=${organizationId}`
+        `${environmentConfig.API_SERVICE_URL}/business?organizationId=${organizationId}`,
+        { headers: await authHeaders() }
       );
       if (response.status == 200) {
         setMetadata(response.data);
@@ -60,7 +65,8 @@ const BusinessProfileCard = ({ userInfo, organizationId }) => {
           organizationId,
           businessRegistrationNumber: businessRegNo,
           operation
-        }
+        },
+        { headers: await authHeaders() }
       );
 
       if (response.status === 200) {

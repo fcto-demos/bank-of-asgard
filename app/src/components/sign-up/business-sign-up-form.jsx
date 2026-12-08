@@ -17,23 +17,51 @@
  */
 
 import PropTypes from "prop-types";
+import { useEffect, useState } from "react";
+import axios from "axios";
+import { useSnackbar } from "notistack";
 import SignUpForm from "./sign-up-form";
+import { environmentConfig } from "../../util/environment-util";
 
 /**
+ * Registration for an existing business: the bank creates the businesses, and the customer
+ * picks theirs. They join it as a Member; a business administrator can give them another role.
+ *
  * @param {object} props
  * @param {string} props.accountType
  */
 const BusinessSignUpForm = ({ accountType } )  => {
+  const { enqueueSnackbar } = useSnackbar();
+  const [businesses, setBusinesses] = useState(/** @type {string[] | null} */ (null));
+
+  useEffect(() => {
+    axios.get(`${environmentConfig.API_SERVICE_URL}/businesses`)
+      .then((response) => setBusinesses(response.data?.businesses ?? []))
+      .catch(() => {
+        setBusinesses([]);
+        enqueueSnackbar("Could not load the list of businesses", { variant: "error" });
+      });
+  }, []);
+
+  if (businesses === null) {
+    return null;
+  }
+
   return (
-    <>
     <SignUpForm
         accountType={ accountType }
         extraFields={[
-            { name: "businessName", label: "Business Name", placeholder: "Enter business name", required: true },
+            {
+              name: "businessName",
+              label: "Business",
+              placeholder: businesses.length ? "Select your business" : "No businesses available",
+              type: "select",
+              options: businesses,
+              required: true,
+            },
         ]}
         endpoint="business-signup"
     />
-    </>
   );
 };
 

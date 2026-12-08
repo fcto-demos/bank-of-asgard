@@ -123,6 +123,25 @@ We need to create a role, which is assigned automatically to new personal bankin
 
 - On Permissions, select the Transactions API and select the read_transactions scope.
 
+Business banking uses four more <u>organization</u> roles. IS has no such defaults: create them at the root. Each business organization gets a copy of them, because BOA-FrontEnd shares them (see [FrontEnd](#frontend)):
+
+- **Business Administrator**: whoever manages the business. Give it the organization permissions that the business page asks for when it switches into the business (`app/src/pages/business-profile.jsx`): users, roles, identity providers and applications.
+- **Member**, **Manager**, **Auditor**: the roles a business administrator gives to the business's users. They get the member view. A customer who registers for a business starts as a **Member**.
+
+## Businesses
+
+The bank creates the businesses: each is an organization, created in the console (Organizations → New organization). Business signup lists every active organization in a dropdown; the customer picks theirs and joins it as a **Member** (the server creates them at the root, then shares them into the business with the user-sharing API). Nobody becomes a business's administrator by signing up: add the first one to the business's **Business Administrator** role in the console. From then on, that administrator manages the business's users and roles from the business page.
+
+### Approving new accounts
+
+To stop anyone from creating accounts at will, add an approval workflow in the console on **Add User**. Personal and business signups then wait for approval: the signup form says so, and the account exists only once someone approves it. The approver sees the customer's details, including the business they asked to join. On IS 7.2, approvers handle the requests in **My Account** (`https://idp.example.com/myaccount`, then **Approvals**), signed in as themselves; the console doesn't offer it.
+
+Signup therefore only creates the account. The rest happens at the customer's first sign-in, when the app calls the server's `POST /complete-signup`: it gives them the signup roles (`Read_Transactions`, `tax-payer`), seeds demo transactions for personal customers, and adds business customers to their business as **Member**. It runs once per account; without a workflow, the same happens at the first sign-in.
+
+Don't put an approval workflow on role assignment: `/complete-signup` assigns roles, so each new customer would wait for a second approval.
+
+Closing a business account removes the customer and their place in the business; the business stays.
+
 ## Additional IS Configuration
 
 Navigate to Connections &rarr; Passkey &rarr; Set Up &rarr; Add the Trusted Origins: `http://localhost:5173` and enable `Allow Passkey usernameless authentication` option.
@@ -136,7 +155,8 @@ Navigate to Connections &rarr; Passkey &rarr; Set Up &rarr; Add the Trusted Ori
 2. Set the redirect URL to`http://localhost:5173` (adapt this to the port used by the app. 5173 is the default Vite port)
 
 3. Select "Allow Sharing with organizations" and "Allow AI agents to use this application"
-     * Confirm to share will all organizations (this is used when creating business accounts, which behind the scenes created sub-orgs per business)
+     * Confirm to share with all organizations, current and future: each business is an organization (see [Businesses](#businesses))
+     * On the **Roles** tab, set the role audience to **Organization**. The root organization roles (see [Roles](#roles), including **Business Administrator**) are then copied into every business organization the app is shared with. With the audience left on **Application**, they are not, and business signup can't give the new customer the Member role in their business.
 
 4. On the protocol tab, ensure the `Code`, `Refresh Grant` and `Organization Switch` grant types are selected
 
@@ -172,28 +192,31 @@ Note the **Client ID**, you will use it to set `APP_CLIENT_ID` in `app/public/co
 
 4. Add the following allowed origins:`https://localhost:3002` and `http://localhost:5173`
 
-5. Enable API Authorization access for the following API resources:
+5. Enable API Authorization access for the following API resources, with **only** these scopes. They are exactly what the server calls (`ADMIN_SCOPES`, `PROVISIONING_SCOPES`, `SHARING_SCOPES` and `ORG_SCOPES` in `server/middleware/auth.js`), so a leaked server token can do nothing else:
 
-     - Transaction API with scopes: `read_transactions`and  `admin_provision`
+     - **Transactions API**: `admin_provision` (seeding and reading demo transactions; the server never reads them as a user).
 
-6. As part of the demo, you create, modify and delete users and roles. You therefore must enable API authorization access for the following API resources:
+6. Management APIs, in the root organization:
 
-     1. **Management APIs**
+     | API resource | Scopes | Used for |
+     |---|---|---|
+     | SCIM2 Users API | `internal_user_mgt_create internal_user_mgt_delete` | Signup, closing an account |
+     | SCIM2 Roles API | `internal_role_mgt_view internal_role_mgt_users_update` | Adding new users to the signup roles |
+     | Organization Management API | `internal_organization_view internal_organization_update` | Listing the businesses for signup, reading and updating a business's registration number |
+     | User sharing API | `internal_user_share` | Adding a new business customer to the business they registered for |
 
-        - SCIM2 Users API with the scopes
-      		
-          ```
-          internal_user_mgt_create internal_user_mgt_delete internal_user_mgt_list internal_user_mgt_update internal_user_mgt_view
-          ```
-        
-		- SCIM2 Roles API with the scopes:
-        ```
-        internal_role_mgt_users_update internal_role_mgt_view 
-        ```
+7. Organization APIs, used inside a business's organization (through the `Organization Switch` grant):
+
+     | API resource | Scopes | Used for |
+     |---|---|---|
+     | SCIM2 Users API (organization) | `internal_org_user_mgt_list` | Finding a customer and their role in their business |
+     | SCIM2 Roles API (organization) | `internal_org_role_mgt_view internal_org_role_mgt_update` | Assigning and changing members' roles |
 
      > [!NOTE]
      >
-     > In the latest versions of IS / Asgardeo, some scopes will be added automatically as you add those above.
+     > IS / Asgardeo may add some related scopes automatically. Anything else (user update and view, applications, identity providers) is not needed by the server: the business pages call those organization APIs directly with the signed-in customer's own token.
+
+     The server never creates or deletes a business: see [Businesses](#businesses). Its business routes that change something (members' roles, the registration number) act only for the business's administrators, the members of its **Business Administrator** role. The caller is resolved from their own token, never from a claim they send.
 
      Note the clientID and clientSecret - You will use them to set `SERVER_APP_CLIENT_ID` / `SERVER_APP_CLIENT_SECRET` in `server/.env`.
 

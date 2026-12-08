@@ -29,7 +29,8 @@ import { useSnackbar } from "notistack";
 /**
  * @param {object} props
  * @param {any} props.accountType
- * @param {Array<{name: string, label?: string, placeholder?: string, type?: string, required?: boolean, className?: string}>} [props.extraFields]
+ * @param {Array<{name: string, label?: string, placeholder?: string, type?: string, options?: string[], required?: boolean, className?: string}>} [props.extraFields]
+ *   A field with `type: "select"` is a dropdown of its `options`.
  * @param {string} [props.endpoint]
  */
 const SignUpForm = ({ accountType, extraFields = [], endpoint = "signup" }) => {
@@ -53,13 +54,16 @@ const SignUpForm = ({ accountType, extraFields = [], endpoint = "signup" }) => {
     });
 
     extraFields.forEach(field => {
-      initial[field.name] = preset[field.name] || "";
+      const value = preset[field.name] || "";
+      // A preset that isn't one of a dropdown's options would be sent without being shown.
+      initial[field.name] = field.type === "select" && !(field.options || []).includes(value) ? "" : value;
     });
 
     return initial;
   });
 
   const [passwordValidationRules, setPasswordValidationRules] = useState({});
+  const [submitted, setSubmitted] = useState(false);
   const [isNewPasswordValid, setIsNewPasswordValid] = useState(() => {
     const presetKey = endpoint === "business-signup" ? "business" : "personal";
     return !!(environmentConfig.DEMO_USERS?.[presetKey]?.password);
@@ -84,15 +88,34 @@ const SignUpForm = ({ accountType, extraFields = [], endpoint = "signup" }) => {
       );
 
       if (response.status == 200) {
-        signIn();
+        if (response.data?.pending) {
+          // Account creation needs approval: signing in would fail until then.
+          enqueueSnackbar(response.data.message, { variant: "info", autoHideDuration: 10000 });
+          setSubmitted(true);
+        } else {
+          signIn();
+        }
       }
     } catch (error) {
       console.error(error);
-      enqueueSnackbar("Something went wrong while creating account", {
-        variant: "error",
-      });
+      const serverError = /** @type {any} */ (error)?.response?.data?.error;
+      enqueueSnackbar(
+        typeof serverError === "string" ? serverError : "Something went wrong while creating account",
+        { variant: "error" }
+      );
     }
   };
+
+  if (submitted) {
+    return (
+      <div className="contact_form-container">
+        <p>
+          Thank you. Your registration has been submitted and is waiting for approval. You can sign in
+          as soon as it is approved.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <form onSubmit={handleSignup} className="contact_form-container">
@@ -196,15 +219,32 @@ const SignUpForm = ({ accountType, extraFields = [], endpoint = "signup" }) => {
       {extraFields.map(field => (
         <div key={field.name} className={field.className || ""}>
           <label htmlFor={field.name}>{field.label}</label>
-          <input
-            type={field.type || "text"}
-            placeholder={field.placeholder}
-            value={signupData[field.name]}
-            onChange={(e) =>
-              setSignupData({ ...signupData, [field.name]: e.target.value })
-            }
-            required={field.required || false}
-          />
+          {field.type === "select" ? (
+            <select
+              id={field.name}
+              className="form-control"
+              value={signupData[field.name]}
+              onChange={(e) =>
+                setSignupData({ ...signupData, [field.name]: e.target.value })
+              }
+              required={field.required || false}
+            >
+              <option value="" disabled>{field.placeholder}</option>
+              {(field.options || []).map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type={field.type || "text"}
+              placeholder={field.placeholder}
+              value={signupData[field.name]}
+              onChange={(e) =>
+                setSignupData({ ...signupData, [field.name]: e.target.value })
+              }
+              required={field.required || false}
+            />
+          )}
         </div>
       ))}
 
@@ -222,6 +262,7 @@ SignUpForm.propTypes = {
       label: PropTypes.string,
       placeholder: PropTypes.string,
       type: PropTypes.string,
+      options: PropTypes.arrayOf(PropTypes.string),
       required: PropTypes.bool,
       className: PropTypes.string,
     })
