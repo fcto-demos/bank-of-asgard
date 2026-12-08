@@ -45,7 +45,7 @@ class GatewayTokenManager:
             if self._token and time.monotonic() < self._expires_at:
                 emit_token_event(
                     service="transactions-agent", event="cache_hit",
-                    origin="transactions-agent", destination="wso2-gateway",
+                    origin="transactions-agent", destination="choreo-gateway",
                     access_token=self._token, kind="GATEWAY",
                     client_id=self._client_id, resource="llm_gateway",
                     requested_by=self._client_id,
@@ -60,7 +60,7 @@ class GatewayTokenManager:
             )
             emit_token_event(
                 service="transactions-agent", event="gateway_token_fetch",
-                origin="transactions-agent", destination="wso2-gateway",
+                origin="transactions-agent", destination="choreo-gateway",
                 grant_type="client_credentials", kind="GATEWAY",
                 client_id=self._client_id, resource="llm_gateway",
                 requested_by=self._client_id,
@@ -86,7 +86,7 @@ class GatewayTokenManager:
             )
             emit_token_event(
                 service="transactions-agent", event="gateway_token_fresh",
-                origin="wso2-gateway", destination="transactions-agent",
+                origin="choreo-gateway", destination="transactions-agent",
                 access_token=self._token, grant_type="client_credentials", kind="GATEWAY",
                 client_id=self._client_id, resource="llm_gateway",
                 requested_by=self._client_id,
@@ -208,7 +208,7 @@ class GatewayBearerAuth(httpx.Auth):
         # visible (every chat turn and every sub-agent's own LLM call goes through here).
         emit_token_event(
             service="transactions-agent", event="llm_call",
-            origin="transactions-agent", destination="wso2-gateway",
+            origin="transactions-agent", destination="choreo-gateway",
             access_token=token, resource="llm_gateway", requested_by="transactions-agent",
         )
         yield request
@@ -241,7 +241,7 @@ class GatewayApiKeyAuth(httpx.Auth):
         log_request_fingerprint(request.content)
         emit_token_event(
             service="transactions-agent", event="llm_call",
-            origin="transactions-agent", destination="wso2-gateway",
+            origin="transactions-agent", destination="choreo-gateway",
             access_token=self._api_key, kind="API_KEY",
             resource="llm_gateway", requested_by="transactions-agent",
         )

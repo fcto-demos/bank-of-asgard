@@ -39,7 +39,7 @@ class GatewayTokenManager:
             if self._token and time.monotonic() < self._expires_at:
                 emit_token_event(
                     service="savings-goals-agent", event="cache_hit",
-                    origin="savings-goals-agent", destination="wso2-gateway",
+                    origin="savings-goals-agent", destination="choreo-gateway",
                     access_token=self._token, kind="GATEWAY",
                     client_id=self._client_id, resource="llm_gateway",
                     requested_by=self._client_id,
@@ -54,7 +54,7 @@ class GatewayTokenManager:
             )
             emit_token_event(
                 service="savings-goals-agent", event="gateway_token_fetch",
-                origin="savings-goals-agent", destination="wso2-gateway",
+                origin="savings-goals-agent", destination="choreo-gateway",
                 grant_type="client_credentials", kind="GATEWAY",
                 client_id=self._client_id, resource="llm_gateway",
                 requested_by=self._client_id,
@@ -80,7 +80,7 @@ class GatewayTokenManager:
             )
             emit_token_event(
                 service="savings-goals-agent", event="gateway_token_fresh",
-                origin="wso2-gateway", destination="savings-goals-agent",
+                origin="choreo-gateway", destination="savings-goals-agent",
                 access_token=self._token, grant_type="client_credentials", kind="GATEWAY",
                 client_id=self._client_id, resource="llm_gateway",
                 requested_by=self._client_id,
@@ -103,7 +103,7 @@ class GatewayBearerAuth(httpx.Auth):
         # visible (this is the Savings Agent's own /suggest-goal LLM call).
         emit_token_event(
             service="savings-goals-agent", event="llm_call",
-            origin="savings-goals-agent", destination="wso2-gateway",
+            origin="savings-goals-agent", destination="choreo-gateway",
             access_token=token, resource="llm_gateway", requested_by="savings-goals-agent",
         )
         yield request
@@ -131,7 +131,7 @@ class GatewayApiKeyAuth(httpx.Auth):
         request.headers[self._header_name] = self._api_key
         emit_token_event(
             service="savings-goals-agent", event="llm_call",
-            origin="savings-goals-agent", destination="wso2-gateway",
+            origin="savings-goals-agent", destination="choreo-gateway",
             access_token=self._api_key, kind="API_KEY",
             resource="llm_gateway", requested_by="savings-goals-agent",
         )
