@@ -7,7 +7,6 @@ import {
   Button,
   Chip,
   CircularProgress,
-  Container,
   Divider,
   MenuItem,
   Paper,
@@ -27,27 +26,20 @@ import {
   updateSubscription,
 } from "../api/digest";
 import DigestCard from "../components/digest/digest-card";
+import { CARD_SX } from "../theme/theme";
+import { DashboardLayout } from "./dashboard";
 
-const GOLD = "#997029";
+const PAPER_SX = { ...CARD_SX, p: 3, mb: 2 };
 
-const PAPER_SX = {
-  p: 3,
-  mb: 2,
-  borderRadius: 0,
-  border: "1px solid rgba(0,0,0,.07)",
-  borderLeft: `3px solid ${GOLD}`,
-  boxShadow: "0 1px 3px rgba(0,0,0,.05), 0 4px 20px rgba(0,0,0,.06)",
-};
-
-const BUTTON_SX = { bgcolor: GOLD, "&:hover": { bgcolor: "#7d5c21" }, textTransform: "none" };
-const OUTLINE_SX = { color: GOLD, borderColor: GOLD, textTransform: "none" };
+const BUTTON_SX = { textTransform: "none" };
+const OUTLINE_SX = { color: "text.primary", borderColor: "divider", textTransform: "none" };
 
 /** @type {Record<string, { label: string, color: string, background: string }>} */
 const STATUS = {
-  active: { label: "Active", color: "#2e7d32", background: "#e8f5e9" },
-  paused: { label: "Paused", color: "#8a6d00", background: "#fff8e1" },
-  pending_consent: { label: "Waiting for your consent", color: "#555", background: "#f5f5f5" },
-  needs_reconsent: { label: "Access expired", color: "#c62828", background: "#ffebee" },
+  active: { label: "Active", color: "var(--boa-ok)", background: "var(--boa-ok-bg)" },
+  paused: { label: "Paused", color: "var(--boa-muted)", background: "var(--boa-gold-soft)" },
+  pending_consent: { label: "Waiting for your consent", color: "var(--boa-gold)", background: "var(--boa-gold-soft)" },
+  needs_reconsent: { label: "Access expired", color: "var(--boa-danger)", background: "var(--boa-danger-bg)" },
 };
 
 const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -211,26 +203,21 @@ const DigestPage = () => {
   );
 
   return (
-    <section className="about_section layout_padding">
-      <Container maxWidth="lg">
-        <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 3, flexWrap: "wrap" }}>
-          <Button
-            startIcon={<ArrowBackIcon />}
-            onClick={() => navigate(ROUTES.USER_PROFILE)}
-            sx={{ color: GOLD, textTransform: "none", "&:hover": { bgcolor: "transparent", textDecoration: "underline" } }}
-          >
-            Back to Profile
-          </Button>
-          <Typography
-            variant="h5"
-            sx={{ color: GOLD, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", fontSize: "1.1rem" }}
-          >
-            Daily spending digest
-          </Typography>
-        </Box>
+    <DashboardLayout>
+        <Button
+          startIcon={<ArrowBackIcon />}
+          onClick={() => navigate(ROUTES.HOME)}
+          color="inherit"
+          sx={{ mb: 1, ml: -1, color: "text.secondary" }}
+        >
+          Back to dashboard
+        </Button>
+        <Typography variant="h4" component="h1" sx={{ fontWeight: 600, fontSize: { xs: 24, md: 30 }, mb: 3 }}>
+          Daily spending digest
+        </Typography>
 
         {loading ? (
-          <CircularProgress sx={{ color: GOLD }} />
+          <CircularProgress />
         ) : (
           <Box sx={{ display: "flex", gap: 3, alignItems: "flex-start", flexWrap: "wrap" }}>
             <Box sx={{ flex: 2, minWidth: 320 }}>
@@ -327,7 +314,7 @@ const DigestPage = () => {
             <Box sx={{ flex: 1, minWidth: 260 }}>
               <Paper elevation={0} sx={PAPER_SX}>
                 <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1.5 }}>
-                  <LockIcon sx={{ color: GOLD, fontSize: 20 }} />
+                  <LockIcon color="primary" sx={{ fontSize: 20 }} />
                   <Typography variant="h6" sx={{ fontWeight: 600 }}>What the agent can see</Typography>
                 </Box>
                 <Divider sx={{ mb: 1.5 }} />
@@ -339,17 +326,16 @@ const DigestPage = () => {
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                   Each day it gets a fresh access token that lasts five minutes, issued to the agent on your
                   behalf. Its long-term permission is stored encrypted, and{" "}
-                  <strong>Stop &amp; revoke access</strong> cancels it immediately at WSO2 Identity Platform.
+                  <strong>Stop &amp; revoke access</strong> cancels it immediately at Choreo Identity Server.
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                  Powered by WSO2 Identity Platform &bull; OAuth 2.0 delegated, offline access
+                  Powered by Choreo Identity Server &bull; OAuth 2.0 delegated, offline access
                 </Typography>
               </Paper>
             </Box>
           </Box>
         )}
-      </Container>
-    </section>
+    </DashboardLayout>
   );
 };
 

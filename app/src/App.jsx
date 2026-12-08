@@ -1,7 +1,7 @@
 /**
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC.
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs LLC licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -16,7 +16,7 @@
  * under the License.
  */
 
-import { useAsgardeo, SignedIn, SignOutButton, SignedOut, SignInButton, useUser } from "@asgardeo/react";
+import { useAsgardeo, SignInButton, useUser } from "@asgardeo/react";
 import { lazy, Suspense, useState } from "react";
 import {
   BrowserRouter as Router,
@@ -30,10 +30,12 @@ import { ACCOUNT_TYPES, ROUTES, SITE_SECTIONS } from "./constants/app-constants"
 import PersonalBankingPage from "./pages/personal-banking";
 import RegisterAccountPage from "./pages/register-account";
 import UserProfilePage from "./pages/user-profile";
+import DashboardPage from "./pages/dashboard";
 import NotFound from "./pages/not-found";
 import "./assets/css/bootstrap.css";
 import "./assets/css/responsive.css";
 import "./assets/css/style.scss";
+import "./assets/css/app-theme.scss";
 import { BankAccountProvider } from "./context/bank-account-provider";
 import IdentityVerificationPage from "./pages/identity-verification";
 import { IdentityVerificationProvider } from "./context/identity-verification-provider";
@@ -41,9 +43,13 @@ import { Dropdown, DropdownButton } from "react-bootstrap";
 import BusinessProfilePage from "./pages/business-profile";
 import TransactionsPage from "./pages/transactions";
 import DigestPage from "./pages/digest";
+import ActivityPage from "./pages/activity";
 import DigestRenewBanner from "./components/digest/digest-renew-banner";
 import CompleteSignup from "./components/sign-up/complete-signup";
-import { CircularProgress } from "@mui/material";
+import { Box, CircularProgress } from "@mui/material";
+import ThemeModeProvider from "./theme/theme-mode-context";
+import AppHeader from "./components/layout/app-header";
+import { describeProfile } from "./util/profile-util";
 
 const App = () => {
   const { isSignedIn } = useAsgardeo();
@@ -53,11 +59,15 @@ const App = () => {
   const TransferFundsPage = lazy(() => import("./pages/transfer-funds"));
   const TransferFundsVerifyPage = lazy(() => import("./pages/transfer-funds-verify"));
 
+  const isBusiness = describeProfile(profile).accountType === ACCOUNT_TYPES.BUSINESS;
+
   return (
+    <ThemeModeProvider enabled={ !!isSignedIn }>
     <SnackbarProvider maxSnack={ 3 }>
     <BankAccountProvider>
     <IdentityVerificationProvider>
     <Router>
+      { isSignedIn ? <AppHeader /> : (
       <header className="header_section">
         <div className="header_top">
           <div className="container-fluid">
@@ -77,11 +87,6 @@ const App = () => {
                 </NavLink> */}
               </span>
               <span>
-                <SignedIn>
-                  <SignOutButton className="logout_link">Logout</SignOutButton>
-                </SignedIn>
-
-                <SignedOut>
                   <Link to={ ROUTES.REGISTER_ACCOUNT } className="register_link">
                     <span>
                         Open an account
@@ -104,7 +109,6 @@ const App = () => {
                           </SignInButton>
                       </Dropdown.Item>
                   </DropdownButton>
-                </SignedOut>
               </span>
             </div>
           </div>
@@ -182,7 +186,9 @@ const App = () => {
           </div>
         </div>
       </header>
+      ) }
 
+      <div className={ isSignedIn ? "app-shell" : undefined }>
       { isSignedIn && <CompleteSignup /> }
       { isSignedIn && <DigestRenewBanner /> }
 
@@ -191,10 +197,10 @@ const App = () => {
         {/* <Route path={ ROUTES.BUSINESS_BANKING } element={ <BusinessBankingPage setSiteSection={ setSiteSection } /> } /> */}
         <Route path={ ROUTES.REGISTER_ACCOUNT } element={ <RegisterAccountPage setSiteSection={ setSiteSection } /> } />
         { isSignedIn &&
-          <Route path={ ROUTES.USER_PROFILE } element={ <UserProfilePage setSiteSection={ setSiteSection } /> } />
+          <Route path={ ROUTES.USER_PROFILE } element={ <UserProfilePage /> } />
         }
         { isSignedIn &&
-          <Route path={ ROUTES.BUSINESS_PROFILE } element={ <BusinessProfilePage setSiteSection={ setSiteSection } /> } />
+          <Route path={ ROUTES.BUSINESS_PROFILE } element={ <BusinessProfilePage /> } />
         }
         { isSignedIn &&
           <Route path={ ROUTES.TRANSACTIONS } element={ <TransactionsPage /> } />
@@ -202,15 +208,18 @@ const App = () => {
         { isSignedIn &&
           <Route path={ ROUTES.DIGEST } element={ <DigestPage /> } />
         }
+        { isSignedIn &&
+          <Route path={ ROUTES.ACTIVITY } element={ <ActivityPage /> } />
+        }
         {/* <Route path="/" element={ <Navigate to={ ROUTES.PERSONAL_BANKING } setSiteSection={ setSiteSection } /> } /> */}
         <Route path="/" element={
           isSignedIn ? (
             !profile ? (
-              <CircularProgress />
-            ) : (profile?.["urn:scim:schemas:extension:custom:User"]?.accountType || profile?.accountType) === ACCOUNT_TYPES.BUSINESS ? (
-              <BusinessProfilePage setSiteSection={ setSiteSection } />
+              <Box sx={{ display: "grid", placeItems: "center", py: 10 }}><CircularProgress /></Box>
+            ) : isBusiness ? (
+              <BusinessProfilePage />
             ) : (
-              <UserProfilePage setSiteSection={ setSiteSection } />
+              <DashboardPage />
             )
           ) : (
             <PersonalBankingPage setSiteSection={ setSiteSection } />
@@ -249,7 +258,9 @@ const App = () => {
         }
         <Route path="*" element={ <NotFound /> } />
       </Routes>
+      </div>
 
+      { !isSignedIn && (
       <section className="info_section ">
         <div className="container">
           <div className="row">
@@ -346,10 +357,12 @@ const App = () => {
           </div>
         </div>
       </section>
+      ) }
     </Router>
     </IdentityVerificationProvider>
     </BankAccountProvider>
     </SnackbarProvider>
+    </ThemeModeProvider>
   );
 };
 

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup · Profile &amp; security · Bank of Asgard</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-account="personal" data-active="">
+<main class="page narrow">
+  <a class="back" href="index.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 12H5M11 6l-6 6 6 6"/></svg>Back to dashboard</a>
+  <h1>Profile &amp; security</h1>
+
+  <div class="split" style="align-items: flex-start">
+    <section class="card pad" style="flex: 1 1 440px; min-width: 0; padding: 24px; gap: 20px">
+      <div style="display: flex; align-items: center; gap: 16px">
+        <div class="avatar lg">FH</div>
+        <div style="flex: 1; min-width: 0">
+          <div style="font-size: 20px; font-weight: 600">Freya Hansen</div>
+          <div class="chips"><span class="chip">Personal</span><span class="chip ok">✓ Identity verified</span></div>
+        </div>
+        <button class="btn" type="button" id="edit-btn" data-swap="view edit edit-btn">Edit profile</button>
+      </div>
+
+      <dl class="details" id="view">
+        <dt>Email</dt><dd>freya@example.com</dd>
+        <dt>Mobile</dt><dd>+47 912 34 567</dd>
+        <dt>Country</dt><dd>Norway</dd>
+        <dt>Date of birth</dt><dd>12 April 1990</dd>
+        <dt>Username</dt><dd>freya</dd>
+      </dl>
+
+      <form class="edit-form" id="edit" hidden>
+        <label>First name<input value="Freya"></label>
+        <label>Last name<input value="Hansen"></label>
+        <label>Email<input type="email" value="freya@example.com"></label>
+        <label>Mobile<input value="+47 912 34 567"></label>
+        <label>Country<input value="Norway"></label>
+        <label>Date of birth<input type="date" value="1990-04-12"></label>
+        <div class="actions">
+          <button class="btn" type="button" data-swap="view edit edit-btn">Cancel</button>
+          <button class="btn primary" type="button" data-swap="view edit edit-btn">Save changes</button>
+        </div>
+      </form>
+
+      <div style="border-top: 1px solid var(--border); padding-top: 12px">
+        <button class="link-btn" type="button" data-toggle="tech" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>Technical details</button>
+        <div class="tech" id="tech" hidden>User ID&nbsp;&nbsp;3f6c1a2e-9b47-4d0a-8e21-5c7f0b9d4a16<br>Username&nbsp;&nbsp;DEFAULT/freya</div>
+      </div>
+    </section>
+
+    <section class="card pad" style="flex: 1 1 400px; min-width: 0; padding: 24px; gap: 0">
+      <h2 style="font-size: 17px; margin-bottom: 12px">Security</h2>
+      <div class="sec-row">
+        <div class="icon-tile"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/></svg></div>
+        <div class="grow"><strong>Passkeys</strong><span class="muted small">MacBook Pro · Touch ID</span></div>
+        <button class="btn primary" type="button">Add a passkey</button>
+      </div>
+      <div class="sec-row">
+        <div class="icon-tile"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg></div>
+        <div class="grow"><strong>Password</strong><span class="muted small">Used with your passkey or alone</span></div>
+        <button class="btn" type="button">Change</button>
+      </div>
+      <div class="sec-row">
+        <div class="icon-tile"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2.5"/><path d="M14 10h4M14 14h3"/></svg></div>
+        <div class="grow"><strong>Identity verification</strong><span class="small" style="color: var(--ok); font-weight: 600">Verified</span></div>
+        <button class="btn" type="button">Details</button>
+      </div>
+      <p class="muted small" style="margin: 8px 0 0; padding: 12px 14px; border-radius: 10px; background: var(--bg)">Business users see an authenticator app (TOTP) here instead of passkeys.</p>
+    </section>
+  </div>
+</main>
+<script src="mockup.js"></script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 /**
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC.
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs LLC licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -474,10 +474,13 @@ app.get("/transactions-summary", requireBearer, async (req, res) => {
     if (!sub) {
       return res.json({ total: 0, recent: [], monthly_counts: {} });
     }
+    // The dashboard asks for the latest 5; the transaction viewer for everything (bounded).
+    const requested = Number.parseInt(String(req.query.limit ?? ""), 10);
+    const limit = Number.isInteger(requested) ? Math.min(Math.max(requested, 1), 500) : 5;
     const adminToken = await getProvisioningToken();
     const response = await axios.get(`${TRANSACTIONS_API_URL}/admin/transactions`, {
       headers: { Authorization: `Bearer ${adminToken}` },
-      params: { user_sub: sub, limit: 5 },
+      params: { user_sub: sub, limit },
       httpsAgent: agent,
     });
     res.json(response.data);

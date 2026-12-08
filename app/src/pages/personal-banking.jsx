@@ -1,7 +1,7 @@
 /**
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC.
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs LLC licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -17,12 +17,10 @@
  */
 
 import { useAsgardeo } from "@asgardeo/react";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Link } from "react-router";
 import PropTypes from "prop-types";
-import { Box, Chip, Container, FormControlLabel, IconButton, Paper, Switch, Typography } from "@mui/material";
-import ShieldIcon from "@mui/icons-material/Shield";
-import ContentCopyIcon from "@mui/icons-material/ContentCopy";
+import { Box, Container, Paper, Typography } from "@mui/material";
 import { environmentConfig } from "../util/environment-util";
 import CardBanking from "../assets/images/cashless-section.webp";
 import MobileBanking from "../assets/images/mobile-banking.webp";
@@ -31,10 +29,9 @@ import BusinessBanking from "../assets/images/business-banking.webp";
 import EverydayBanking from "../assets/images/A_women_laying_on_a_soft_with_a_headset_and_holdin_028d291b-58ee-4de5-8c57-2a84033209ac-D3JAkeLQ.jpg";
 import GoGlobal from "../assets/images/A_business_women_in_a_city_walking_portrait_lookin_5e59fd5e-a8dd-43e0-b4ea-5a926d089913-C9naFSuO.jpg";
 import { ACCOUNT_TYPES, SITE_SECTIONS, ROUTES, URL_QUERY_PARAMS } from "../constants/app-constants";
-import ChatComponent from "../components/transactions/ChatComponent";
-import ResizableChatColumn from "../components/transactions/ResizableChatColumn";
-
-const GOLD = "#997029";
+import AssistantPanel from "../components/assistant/assistant-panel";
+import { PUBLIC_PROMPTS } from "../components/assistant/prompts";
+import { CARD_SX } from "../theme/theme";
 
 /**
  * @param {object} props
@@ -43,15 +40,6 @@ const GOLD = "#997029";
 const PersonalBankingPage = ({ setSiteSection }) => {
 
   const { isSignedIn } = useAsgardeo();
-  const [secured, setSecured] = useState(false);
-  const [sessionId, setSessionId] = useState(
-    () => "session_" + Math.random().toString(36).substring(2, 15)
-  );
-
-  const handleSecuredToggle = (/** @type {React.ChangeEvent<HTMLInputElement>} */ e) => {
-    setSecured(e.target.checked);
-    setSessionId("session_" + Math.random().toString(36).substring(2, 15));
-  };
 
   useEffect(() => {
     setSiteSection(SITE_SECTIONS.PERSONAL);
@@ -91,7 +79,6 @@ const PersonalBankingPage = ({ setSiteSection }) => {
                     <hr />
                     <div>
                       <h2>Protect yourself from scams</h2>
-                      Protect yourself from scams This link will open in a new window
                       Learn more about scams and frauds along with tips on how to protect your money.
                     </div>
                   </div>
@@ -104,103 +91,27 @@ const PersonalBankingPage = ({ setSiteSection }) => {
 
       <section className="layout_padding">
         <Container maxWidth="xl">
-          <Box sx={{ mb: 3, display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
-            <Box>
-              <Typography
-                variant="h5"
-                sx={{ color: GOLD, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", fontSize: "1.1rem", mb: 0.5 }}
-              >
-                How can we help you today?
-              </Typography>
-              <Typography variant="body2" color="text.secondary">
-                Ask about branches near you, our products, or your own account — all in one place.
-              </Typography>
-            </Box>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-              <ShieldIcon sx={{ color: secured ? GOLD : "#bbb", fontSize: 20 }} />
-              <FormControlLabel
-                control={
-                  <Switch
-                    checked={secured}
-                    onChange={handleSecuredToggle}
-                    sx={{
-                      "& .MuiSwitch-switchBase.Mui-checked": { color: GOLD },
-                      "& .MuiSwitch-switchBase.Mui-checked + .MuiSwitch-track": { bgcolor: GOLD },
-                    }}
-                  />
-                }
-                label={
-                  <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
-                    <Typography variant="body2" sx={{ fontWeight: 500 }}>AI Guardrails</Typography>
-                    <Chip
-                      label={secured ? "ON" : "OFF"}
-                      size="small"
-                      sx={{
-                        height: 18,
-                        fontSize: "0.65rem",
-                        fontWeight: 700,
-                        bgcolor: secured ? "#e8f5e9" : "#f5f5f5",
-                        color: secured ? "#2e7d32" : "#999",
-                      }}
-                    />
-                  </Box>
-                }
-                sx={{ m: 0 }}
-              />
-            </Box>
+          <Box sx={{ mb: 3 }}>
+            <Typography variant="h4" component="h2" sx={{ fontWeight: 600, fontSize: { xs: 24, md: 30 }, mb: 0.5 }}>
+              How can we help you today?
+            </Typography>
+            <Typography variant="body1" color="text.secondary">
+              Ask about branches near you, our products, or your own account — all in one place.
+            </Typography>
           </Box>
           <Box sx={{ display: "flex", gap: 3, alignItems: "flex-start", flexWrap: "wrap" }}>
-            <ResizableChatColumn>
-              <ChatComponent sessionId={sessionId} secured={secured} />
-            </ResizableChatColumn>
+            <AssistantPanel suggestions={PUBLIC_PROMPTS} height={600} defaultWidth={760} />
             <Box sx={{ flex: 1, minWidth: 260 }}>
-              <Paper
-                elevation={0}
-                sx={{
-                  p: 3,
-                  borderRadius: 0,
-                  border: "1px solid rgba(0,0,0,.07)",
-                  borderLeft: `3px solid ${GOLD}`,
-                  boxShadow: "0 1px 3px rgba(0,0,0,.05), 0 4px 20px rgba(0,0,0,.06)",
-                }}
-              >
-                <Typography variant="h6" sx={{ mb: 1, fontWeight: 600 }}>
+              <Paper elevation={0} sx={{ ...CARD_SX, p: 2.75 }}>
+                <Typography variant="h6" component="h3" sx={{ mb: 1 }}>
                   What you can ask
                 </Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                  {environmentConfig.AGENT_NAME}, the Asgard Assistant, can help with general questions and your personal account:
+                  {environmentConfig.AGENT_NAME}, the Asgard Assistant, can help with general questions and your
+                  personal account: branches and agencies, your recent transactions and spending, a financial
+                  check-up, or a savings goal. Pick a suggestion under the chat to try one.
                 </Typography>
-                <Box component="ul" sx={{ pl: 2, m: 0 }}>
-                  {[
-                    "Avez-vous des agences sur Genève?",  
-                    "What agencies are close to Paris?",
-                    "Show me my last 5 transactions",
-                    "How much did I spend last month?",
-                    "Were there any transfers in the past 30 days?",
-                    "Can you do a financial check-up for me?",
-                    "Suggest a savings goal based on my spending",
-                    "How could I save $10000 in the coming year?"
-                  ].map((example) => (
-                    <Box
-                      key={example}
-                      component="li"
-                      sx={{ mb: 0.5, display: "flex", alignItems: "center", gap: 0.5 }}
-                    >
-                      <Typography variant="body2" color="text.secondary" sx={{ fontStyle: "italic" }}>
-                        &ldquo;{example}&rdquo;
-                      </Typography>
-                      <IconButton
-                        size="small"
-                        onClick={() => navigator.clipboard.writeText(example)}
-                        sx={{ p: 0.25 }}
-                        aria-label="Copy prompt"
-                      >
-                        <ContentCopyIcon sx={{ fontSize: "0.9rem" }} />
-                      </IconButton>
-                    </Box>
-                  ))}
-                </Box>
-                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 2 }}>
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
                   Branch and agency queries need no login. Account queries will prompt you to authorise access.
                 </Typography>
               </Paper>

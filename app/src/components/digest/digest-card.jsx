@@ -1,7 +1,6 @@
 import { Box, Paper, Typography } from "@mui/material";
 import PropTypes from "prop-types";
-
-const GOLD = "#997029";
+import { CARD_SX } from "../../theme/theme";
 
 /**
  * @param {number} amount
@@ -25,19 +24,13 @@ const DigestCard = ({ digest }) => {
   return (
     <Paper
       elevation={0}
-      sx={{
-        p: 2.5,
-        mb: 2,
-        borderRadius: 0,
-        border: "1px solid rgba(0,0,0,.07)",
-        borderLeft: `3px solid ${GOLD}`,
-      }}
+      sx={{ ...CARD_SX, p: 2.5, mb: 2 }}
     >
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", mb: 1 }}>
         <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
           {day(digest.periodStart)} – {day(digest.periodEnd)}
         </Typography>
-        <Typography variant="subtitle1" sx={{ fontWeight: 600, color: GOLD }}>
+        <Typography variant="subtitle1" sx={{ fontWeight: 600, color: "primary.main" }}>
           {money(digest.total, digest.currency)}
         </Typography>
       </Box>
@@ -60,12 +53,12 @@ const DigestCard = ({ digest }) => {
                 {money(category.total, digest.currency)}
               </Typography>
             </Box>
-            <Box sx={{ height: 6, bgcolor: "rgba(153,112,41,.12)", mt: 0.5 }}>
+            <Box sx={{ height: 6, borderRadius: 3, overflow: "hidden", bgcolor: "var(--boa-gold-soft)", mt: 0.5 }}>
               <Box
                 sx={{
                   height: "100%",
                   width: `${largest > 0 ? (category.total / largest) * 100 : 0}%`,
-                  bgcolor: GOLD,
+                  bgcolor: "primary.main",
                 }}
               />
             </Box>

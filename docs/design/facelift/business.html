@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup · Business admin dashboard · Bank of Asgard</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-account="business" data-active="overview">
+<main class="page" style="gap: 20px">
+  <div class="title-row">
+    <h1>Nordlys Trading</h1>
+    <span class="chip">Business · Admin</span>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="Business sections">
+    <button type="button" role="tab" aria-selected="true" aria-controls="tab-overview">Overview</button>
+    <button type="button" role="tab" aria-selected="false" aria-controls="tab-team">Team</button>
+    <button type="button" role="tab" aria-selected="false" aria-controls="tab-idp">Sign-in &amp; IdPs</button>
+    <button type="button" role="tab" aria-selected="false" aria-controls="tab-profile">Business profile</button>
+  </div>
+
+  <div id="tab-overview" role="tabpanel" class="split">
+    <section class="card assistant main" aria-label="Saga assistant">
+      <div class="top">
+        <div class="name">Saga · Asgard Assistant</div>
+        <button class="switch" type="button" role="switch" aria-checked="true">AI guardrails <span class="track" aria-hidden="true"></span></button>
+      </div>
+      <div class="msgs" style="min-height: 340px">
+        <div class="bubble user">What were our biggest supplier payments this quarter?</div>
+        <div class="agent">
+          <div class="bubble">Your three largest: <strong>Fjordline Freight €38,200</strong>, Norrsken Packaging €21,750 and Kvarn Mills €17,940.</div>
+          <div class="meta">Transactions agent · on your behalf · 1,102 tokens</div>
+        </div>
+      </div>
+      <div class="compose">
+        <div class="input-row">
+          <label for="bmsg" class="sr-only">Message Saga</label>
+          <input id="bmsg" placeholder="Ask Saga about your business accounts…">
+          <button class="send" type="button" aria-label="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+        </div>
+      </div>
+    </section>
+    <aside class="side">
+      <section class="card pad">
+        <h2>Business accounts</h2>
+        <div><div class="muted small">Operating account · 7781</div><div class="big-amount">€284,310.20</div></div>
+        <div><div class="muted small">Tax reserve · 7790</div><div style="font-size: 18px; font-weight: 600">€41,000.00</div></div>
+        <a class="btn primary block" href="#">Transfer money</a>
+      </section>
+    </aside>
+  </div>
+
+  <section id="tab-team" role="tabpanel" class="card" hidden>
+    <div class="spread" style="padding: 18px 24px; flex-wrap: wrap"><h2 style="font-size: 17px">Team members</h2><button class="btn primary" type="button">Add member</button></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Erik Nilsson</strong></td><td class="muted">erik@nordlys-trading.example</td><td>Business administrator</td><td style="color: var(--ok); font-weight: 600">Active</td></tr>
+          <tr><td><strong>Ingrid Berg</strong></td><td class="muted">ingrid@nordlys-trading.example</td><td>Finance</td><td style="color: var(--ok); font-weight: 600">Active</td></tr>
+          <tr><td><strong>Lars Holm</strong></td><td class="muted">lars@nordlys-trading.example</td><td>Member</td><td style="color: var(--ok); font-weight: 600">Active</td></tr>
+          <tr><td><strong>Sofie Dahl</strong></td><td class="muted">sofie@nordlys-trading.example</td><td>Member</td><td class="muted" style="font-weight: 600">Invited</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-idp" role="tabpanel" class="card" style="padding: 8px 24px" hidden>
+    <div class="sec-row" style="border-top: 0"><div class="icon-tile">M</div><div class="grow"><strong>Microsoft</strong><span class="muted small">Members sign in with their work account</span></div><button class="btn" type="button">Configure</button></div>
+    <div class="sec-row"><div class="icon-tile">G</div><div class="grow"><strong>Google</strong><span class="muted small">Not connected</span></div><button class="btn" type="button">Connect</button></div>
+    <div class="sec-row"><div class="icon-tile">E</div><div class="grow"><strong>Enterprise (OIDC)</strong><span class="muted small">Not connected</span></div><button class="btn" type="button">Connect</button></div>
+  </section>
+
+  <section id="tab-profile" role="tabpanel" class="card" style="max-width: 640px; padding: 12px 24px" hidden>
+    <dl class="details" style="grid-template-columns: 180px 1fr">
+      <dt style="border-top: 0">Business name</dt><dd style="border-top: 0">Nordlys Trading AS</dd>
+      <dt>Organization</dt><dd>nordlys-trading</dd>
+      <dt>Country</dt><dd>Norway</dd>
+      <dt>Administrator</dt><dd>Erik Nilsson</dd>
+    </dl>
+  </section>
+</main>
+<script src="mockup.js"></script>
+</body>
+</html>

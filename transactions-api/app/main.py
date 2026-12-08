@@ -16,7 +16,7 @@ from app.schemas import (
     Transaction,
     TransactionListResponse,
 )
-from app.data import transaction_store, generate_sample_transactions
+from app.data import account_balances, transaction_store, generate_sample_transactions
 
 load_dotenv()
 
@@ -196,21 +196,24 @@ async def provision_transactions(
 @app.get("/admin/transactions")
 async def admin_get_transactions(
     user_sub: str,
-    limit: int = 5,
+    limit: int = Query(5, ge=1, le=500),
     token_data: TokenData = Security(validate_token, scopes=["admin_provision"]),
 ):
     """Return a summary of transactions for a given user_sub.
 
     Protected by admin_provision scope (same as provisioning).
-    Used by the dashboard to verify that demo data is present.
+    Used by the dashboard for its recent transactions and its account and card balances.
     """
     txns = transaction_store.get(user_sub, [])
     month_counts = dict(
         sorted(Counter(t["date"][:7] for t in txns).items(), reverse=True)
     )
+    balance, card_balance = account_balances(txns)
     return {
         "user_sub": user_sub,
         "total": len(txns),
         "recent": [Transaction(**t) for t in txns[:limit]],
         "monthly_counts": month_counts,
+        "balance": balance,
+        "card_balance": card_balance,
     }

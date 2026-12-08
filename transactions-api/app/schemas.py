@@ -14,6 +14,7 @@ class Transaction(BaseModel):
     balance_after: float
     reference: str
     status: str         # "completed" | "pending" | "failed"
+    payment_method: str = "account"  # "card" (Live+ credit card) | "account"
 
 
 class TransactionListResponse(BaseModel):

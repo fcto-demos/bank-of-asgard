@@ -1,7 +1,7 @@
 /**
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC.
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs LLC licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -16,9 +16,11 @@
  * under the License.
  */
 
+import Button from "@mui/material/Button";
 import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
 import DialogContent from "@mui/material/DialogContent";
+import DialogContentText from "@mui/material/DialogContentText";
 import DialogTitle from "@mui/material/DialogTitle";
 import PropTypes from "prop-types";
 
@@ -33,6 +35,7 @@ import PropTypes from "prop-types";
  * @param {string} props.title
  * @param {string} props.message
  * @param {boolean} [props.disableEscapeKeyDown]
+ * @param {boolean} [props.destructive] Styles the primary action as a danger action.
  */
 const Modal = ({
   isOpen = false,
@@ -44,27 +47,34 @@ const Modal = ({
   title,
   message,
   disableEscapeKeyDown = true,
+  destructive = false,
 }) => {
   return (
     <Dialog
-      className="dialog-box"
       open={isOpen}
       onClose={handleClose}
       disableEscapeKeyDown={disableEscapeKeyDown}
+      maxWidth="xs"
+      fullWidth
     >
-      <DialogTitle>{title}</DialogTitle>
+      <DialogTitle sx={{ fontWeight: 600 }}>{title}</DialogTitle>
       <DialogContent>
-        <p>{message}</p>
+        <DialogContentText>{message}</DialogContentText>
       </DialogContent>
-      <DialogActions className="dialog-actions">
+      <DialogActions sx={{ px: 3, pb: 2.5, gap: 1 }}>
         {secondaryActionText && (
-          <button className="secondary" onClick={secondaryActionHandler}>
+          <Button variant="outlined" color="inherit" onClick={secondaryActionHandler} sx={{ borderColor: "divider" }}>
             {secondaryActionText}
-          </button>
+          </Button>
         )}
-        <button onClick={primaryActionHandler} autoFocus>
+        <Button
+          variant="contained"
+          color={destructive ? "error" : "primary"}
+          onClick={primaryActionHandler}
+          autoFocus={!destructive}
+        >
           {primaryActionText}
-        </button>
+        </Button>
       </DialogActions>
     </Dialog>
   );
@@ -80,6 +90,7 @@ Modal.propTypes = {
   title: PropTypes.string.isRequired,
   message: PropTypes.string.isRequired,
   disableEscapeKeyDown: PropTypes.bool,
+  destructive: PropTypes.bool,
 };
 
 export default Modal;

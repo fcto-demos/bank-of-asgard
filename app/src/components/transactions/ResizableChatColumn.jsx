@@ -1,7 +1,7 @@
 /**
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC.
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs LLC licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -21,8 +21,6 @@ import PropTypes from "prop-types";
 import Tooltip from "@mui/material/Tooltip";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-const GOLD = "#997029";
-
 // Wider than the 420px this column used to be fixed at — agent answers now include
 // tool output (deduction tables, assessments) that read badly in a narrow column.
 export const DEFAULT_CHAT_WIDTH = 560;
@@ -39,14 +37,14 @@ const clamp = (/** @type {number} */ px) =>
  * site data), so every access is guarded and falls back to the default.
  * @returns {number}
  */
-const readStoredWidth = () => {
+const readStoredWidth = (/** @type {number} */ fallback) => {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_CHAT_WIDTH;
+    if (!raw) return fallback;
     const parsed = Number.parseInt(raw, 10);
-    return Number.isFinite(parsed) ? clamp(parsed) : DEFAULT_CHAT_WIDTH;
+    return Number.isFinite(parsed) ? clamp(parsed) : fallback;
   } catch {
-    return DEFAULT_CHAT_WIDTH;
+    return fallback;
   }
 };
 
@@ -59,17 +57,19 @@ const readStoredWidth = () => {
  *
  * @param {object} props
  * @param {React.ReactNode} props.children
+ * @param {number} [props.defaultWidth] Width until the user drags the handle (the dashboard
+ *   gives the assistant more room than the side-panel pages do).
  */
-const ResizableChatColumn = ({ children }) => {
-  const [width, setWidth] = useState(DEFAULT_CHAT_WIDTH);
+const ResizableChatColumn = ({ children, defaultWidth = DEFAULT_CHAT_WIDTH }) => {
+  const [width, setWidth] = useState(defaultWidth);
   const [isDragging, setIsDragging] = useState(false);
-  const dragState = useRef({ startX: 0, startWidth: DEFAULT_CHAT_WIDTH });
+  const dragState = useRef({ startX: 0, startWidth: defaultWidth });
 
   // Read storage after mount rather than in useState's initialiser: the initial render
   // then matches on every browser, including ones where storage is unavailable.
   useEffect(() => {
-    setWidth(readStoredWidth());
-  }, []);
+    setWidth(readStoredWidth(defaultWidth));
+  }, [defaultWidth]);
 
   const persist = useCallback((/** @type {number} */ next) => {
     try {
@@ -105,7 +105,7 @@ const ResizableChatColumn = ({ children }) => {
     let next = width;
     if (event.key === "ArrowLeft") next = clamp(width - KEYBOARD_STEP);
     else if (event.key === "ArrowRight") next = clamp(width + KEYBOARD_STEP);
-    else if (event.key === "Home") next = DEFAULT_CHAT_WIDTH;
+    else if (event.key === "Home") next = defaultWidth;
     else return;
     event.preventDefault();
     setWidth(next);
@@ -113,8 +113,8 @@ const ResizableChatColumn = ({ children }) => {
   };
 
   const resetWidth = () => {
-    setWidth(DEFAULT_CHAT_WIDTH);
-    persist(DEFAULT_CHAT_WIDTH);
+    setWidth(defaultWidth);
+    persist(defaultWidth);
   };
 
   return (
@@ -149,10 +149,10 @@ const ResizableChatColumn = ({ children }) => {
             borderRadius: 1,
             // touch-action keeps a touch drag from scrolling the page instead of resizing.
             touchAction: "none",
-            bgcolor: isDragging ? GOLD : "transparent",
+            bgcolor: isDragging ? "primary.main" : "transparent",
             transition: "background-color 120ms ease",
-            "&:hover": { bgcolor: isDragging ? GOLD : "rgba(153,112,41,.35)" },
-            "&:focus-visible": { outline: `2px solid ${GOLD}`, outlineOffset: 2 },
+            "&:hover": { bgcolor: isDragging ? "primary.main" : "var(--boa-gold-soft)" },
+            "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
             // Hidden on small screens, where the columns stack and dragging is meaningless.
             display: { xs: "none", md: "block" },
           }}
@@ -164,6 +164,7 @@ const ResizableChatColumn = ({ children }) => {
 
 ResizableChatColumn.propTypes = {
   children: PropTypes.node.isRequired,
+  defaultWidth: PropTypes.number,
 };
 
 export default ResizableChatColumn;

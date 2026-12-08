@@ -400,7 +400,7 @@ paths:
       summary: Get transaction summary for a user (admin)
       description: |
         Returns a summary of transactions for a given `user_sub`, including total count,
-        recent transactions, and monthly counts.
+        recent transactions, monthly counts, and the balances the dashboard shows.
         Protected by the `admin_provision` scope.
       security:
         - OAuth2: [admin_provision]
@@ -416,13 +416,13 @@ paths:
             example: "c4d3e9a1-1234-5678-abcd-ef0123456789"
         - name: limit
           in: query
-          description: Maximum number of recent transactions to include in the response.
+          description: Maximum number of recent transactions to include in the response (the dashboard's transaction viewer asks for all of them).
           required: false
           schema:
             type: integer
             format: int32
             minimum: 1
-            maximum: 100
+            maximum: 500
             default: 5
             example: 5
       responses:
@@ -456,6 +456,8 @@ paths:
                   "2025-03": 5
                   "2025-02": 8
                   "2025-01": 12
+                balance: 1234.56
+                card_balance: -612.40
         '400':
           description: Missing or invalid `user_sub` parameter for `GET /admin/transactions`
           headers:
@@ -618,6 +620,13 @@ components:
           type: string
           enum: [completed, pending, failed]
           example: completed
+        payment_method:
+          type: string
+          description: |
+            How the transaction was paid: `card` for purchases on the Live+ credit card (dining,
+            entertainment, shopping, travel), `account` for everything else.
+          enum: [card, account]
+          example: card
       additionalProperties: false
     TransactionListResponse:
       type: object
@@ -772,7 +781,7 @@ components:
           example: 40
         recent:
           type: array
-          maxItems: 100
+          maxItems: 500
           items:
             $ref: '#/components/schemas/Transaction'
           example:
@@ -800,6 +809,25 @@ components:
             "2025-03": 5
             "2025-02": 8
             "2025-01": 12
+        balance:
+          type: number
+          format: double
+          nullable: true
+          description: Account balance after the latest transaction; null when no transactions are provisioned.
+          minimum: -1000000000
+          maximum: 1000000000
+          example: 1234.56
+        card_balance:
+          type: number
+          format: double
+          nullable: true
+          description: |
+            Credit card balance: what the transactions with `payment_method: card` of the last
+            30 days owe, as a negative amount. Derived from the same transactions as `balance`.
+            Null when no transactions are provisioned.
+          minimum: -1000000000
+          maximum: 0
+          example: -612.40
     ErrorResponse:
       type: object
       additionalProperties: false

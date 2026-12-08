@@ -15,13 +15,13 @@ import SendIcon from "@mui/icons-material/Send";
 import LockIcon from "@mui/icons-material/Lock";
 import AccountBalanceIcon from "@mui/icons-material/AccountBalance";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
+import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import GppBadIcon from "@mui/icons-material/GppBad";
 import ShieldIcon from "@mui/icons-material/Shield";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ASSISTANT_TITLE, environmentConfig } from "../../util/environment-util";
 
-const GOLD = "#997029";
 const AGENT_WS_URL = environmentConfig.TRANSACTIONS_AGENT_URL || "ws://localhost:8011";
 
 /**
@@ -114,7 +114,7 @@ const METRIC_CHIP_SX = {
   fontSize: "11px",
   lineHeight: 1.5,
   color: "text.secondary",
-  bgcolor: "#f0f0f0",
+  bgcolor: "action.hover",
   borderRadius: "999px",
   px: 1,
   py: 0.25,
@@ -123,8 +123,8 @@ const METRIC_CHIP_SX = {
 
 const METRIC_CHIP_GOOD_SX = {
   ...METRIC_CHIP_SX,
-  color: "#1b5e20",
-  bgcolor: "rgba(46, 125, 50, 0.16)",
+  color: "var(--boa-ok)",
+  bgcolor: "var(--boa-ok-bg)",
 };
 
 const METRICS_TITLE =
@@ -202,9 +202,10 @@ const TokenMetrics = ({ usage }) => {
             aria-expanded={open}
             sx={{
               ...METRIC_CHIP_SX,
-              border: "1px solid #d0d0d0",
+              border: 1,
+              borderColor: "divider",
               cursor: "pointer",
-              "&:hover": { bgcolor: "#e6e6e6" },
+              "&:hover": { bgcolor: "action.selected" },
             }}
           >
             {open ? "▾" : "▸"} {calls.length} LLM calls
@@ -212,7 +213,7 @@ const TokenMetrics = ({ usage }) => {
         )}
       </Box>
       {multi && open && (
-        <Box sx={{ mt: 0.5, pl: 1, borderLeft: "2px solid #e0e0e0", display: "grid", gap: 0.5 }}>
+        <Box sx={{ mt: 0.5, pl: 1, borderLeft: 2, borderColor: "divider", display: "grid", gap: 0.5 }}>
           {calls.map((call, i) => (
             <Box
               key={i}
@@ -512,12 +513,20 @@ const TAX_TASK_ACTIONS = {
  * @param {boolean} [props.secured]
  * @param {string} [props.title]
  * @param {string} [props.placeholder]
+ * @param {string} [props.subtitle] One line under the title.
+ * @param {React.ReactNode} [props.headerAction] Shown at the right of the header (the guardrails switch).
+ * @param {string[]} [props.suggestions] Example questions shown as chips; a click sends one.
+ * @param {number | string} [props.height] Overall height of the panel.
  */
 const ChatComponent = ({
   sessionId,
   secured = false,
   title = ASSISTANT_TITLE,
   placeholder = "Ask about branches, products, or your account...",
+  subtitle,
+  headerAction,
+  suggestions = [],
+  height = 560,
 }) => {
   const [messages, setMessages] = useState(/** @type {ChatMessage[]} */ ([]));
   const [inputValue, setInputValue] = useState("");
@@ -617,17 +626,23 @@ const ChatComponent = ({
     };
   }, [sessionId]);
 
-  const sendMessage = useCallback(() => {
-    const text = inputValue.trim();
+  /** Sends a message; returns whether it went out. Suggestion chips use it directly. */
+  const sendText = useCallback((/** @type {string} */ raw) => {
+    const text = raw.trim();
     if (!text || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      return;
+      return false;
     }
 
     setMessages((prev) => [...prev, { role: "user", content: text }]);
-    setInputValue("");
     setIsTyping(true);
     wsRef.current.send(text);
-  }, [inputValue]);
+    return true;
+  }, []);
+
+  // Only the typed message clears the input, so a suggestion doesn't wipe a draft.
+  const sendMessage = useCallback(() => {
+    if (sendText(inputValue)) setInputValue("");
+  }, [sendText, inputValue]);
 
   const handleKeyDown = (/** @type {React.KeyboardEvent} */ e) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -676,42 +691,75 @@ const ChatComponent = ({
     }, 1000);
   }, [pendingAuth]);
 
+  const goldChipSx = { fontSize: "0.65rem", borderColor: "primary.main", color: "primary.main" };
+
   return (
     <Box
       sx={{
         display: "flex",
         flexDirection: "column",
-        height: "520px",
-        border: `1px solid ${GOLD}`,
-        borderRadius: 1,
+        height,
+        border: 1,
+        borderColor: "divider",
+        borderRadius: "16px",
         overflow: "hidden",
-        bgcolor: "#fff",
+        bgcolor: "background.paper",
+        boxShadow: "var(--boa-shadow)",
       }}
     >
       {/* Header */}
       <Box
         sx={{
-          bgcolor: GOLD,
-          px: 2,
-          py: 1,
+          px: 2.5,
+          py: 1.75,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 1.5,
+          borderBottom: 1,
+          borderColor: "divider",
         }}
       >
-        <Typography variant="subtitle1" sx={{ color: "#fff", fontWeight: 600 }}>
-          {title}
-        </Typography>
-        <Chip
-          size="small"
-          label={isConnected ? "Connected" : "Disconnected"}
-          sx={{
-            bgcolor: isConnected ? "#2e7d32" : "#c62828",
-            color: "#fff",
-            fontSize: "0.7rem",
-            height: 20,
-          }}
-        />
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minWidth: 0 }}>
+          <Box
+            aria-hidden="true"
+            sx={{
+              width: 40,
+              height: 40,
+              borderRadius: "12px",
+              bgcolor: "var(--boa-gold-soft)",
+              color: "primary.main",
+              display: "grid",
+              placeItems: "center",
+              flex: "none",
+            }}
+          >
+            <AutoAwesomeIcon fontSize="small" />
+          </Box>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography sx={{ fontWeight: 600, fontSize: "1.05rem", lineHeight: 1.3 }}>
+              {title}
+            </Typography>
+            {subtitle && (
+              <Typography variant="body2" color="text.secondary">
+                {subtitle}
+              </Typography>
+            )}
+          </Box>
+        </Box>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+          <Chip
+            size="small"
+            label={isConnected ? "● Connected" : "● Disconnected"}
+            sx={{
+              bgcolor: isConnected ? "var(--boa-ok-bg)" : "var(--boa-danger-bg)",
+              color: isConnected ? "var(--boa-ok)" : "var(--boa-danger)",
+              fontSize: "0.72rem",
+            }}
+          />
+          {headerAction}
+        </Box>
       </Box>
 
       {/* Messages area */}
@@ -720,13 +768,19 @@ const ChatComponent = ({
         sx={{
           flex: 1,
           overflowY: "auto",
-          px: 2,
-          py: 1.5,
+          px: 2.5,
+          py: 2,
           display: "flex",
           flexDirection: "column",
-          gap: 1,
+          gap: 1.5,
+          bgcolor: "var(--boa-chat)",
         }}
       >
+        {messages.length === 0 && !isTyping && (
+          <Typography variant="body2" color="text.secondary" sx={{ m: "auto", textAlign: "center", maxWidth: 360 }}>
+            Ask a question below, or pick one of the suggestions.
+          </Typography>
+        )}
         {messages.map((msg, i) => (
           <Box
             key={i}
@@ -739,26 +793,26 @@ const ChatComponent = ({
             <Paper
               elevation={0}
               sx={{
-                px: 1.5,
-                py: 1,
+                px: 2,
+                py: 1.25,
                 maxWidth: "85%",
-                bgcolor: msg.role === "user" ? GOLD : "#f5f5f5",
-                color: msg.role === "user" ? "#fff" : "#1c1c1c",
+                bgcolor: msg.role === "user" ? "var(--boa-user-bubble)" : "var(--boa-agent-bubble)",
+                color: msg.role === "user" ? "var(--boa-on-user)" : "text.primary",
                 borderRadius:
                   msg.role === "user"
-                    ? "12px 12px 2px 12px"
-                    : "12px 12px 12px 2px",
+                    ? "16px 16px 4px 16px"
+                    : "16px 16px 16px 4px",
               }}
             >
               {msg.role === "user" ? (
                 <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
-                  <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
+                  <Typography variant="body2" sx={{ lineHeight: 1.55 }}>
                     {msg.content}
                   </Typography>
                   <IconButton
                     size="small"
                     onClick={() => navigator.clipboard.writeText(msg.content)}
-                    sx={{ color: "#fff", p: 0.25, mt: -0.25 }}
+                    sx={{ color: "inherit", opacity: 0.7, p: 0.25, mt: -0.25 }}
                     aria-label="Copy prompt"
                   >
                     <ContentCopyIcon sx={{ fontSize: "0.9rem" }} />
@@ -775,17 +829,20 @@ const ChatComponent = ({
                       fontWeight: 600,
                       m: 0,
                       mb: 0.5,
+                      color: "inherit",
                     },
                     "& ul, & ol": { mt: 0.5, mb: 0.5, pl: 2.5 },
                     "& li": { mb: 0.25 },
                     "& strong": { fontWeight: 600 },
                     "& code": {
-                      bgcolor: "#e0e0e0",
+                      bgcolor: "var(--boa-gold-soft)",
                       px: 0.5,
                       borderRadius: 0.5,
                       fontSize: "0.8rem",
                       fontFamily: "monospace",
                     },
+                    "& table": { borderCollapse: "collapse", my: 0.5 },
+                    "& th, & td": { borderBottom: 1, borderColor: "divider", px: 1, py: 0.5, textAlign: "left" },
                   }}
                 >
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>
@@ -809,7 +866,7 @@ const ChatComponent = ({
 
         {isTyping && (
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-            <CircularProgress size={14} sx={{ color: GOLD }} />
+            <CircularProgress size={14} color="primary" />
             <Typography variant="caption" color="text.secondary">
               Assistant is thinking...
             </Typography>
@@ -822,9 +879,9 @@ const ChatComponent = ({
       {pendingAuth && (
         <>
           <Divider />
-          <Box sx={{ px: 2, py: 1.5, bgcolor: "#fffde7" }}>
+          <Box sx={{ px: 2.5, py: 1.5, bgcolor: "var(--boa-gold-soft)" }}>
             <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1 }}>
-              <LockIcon sx={{ color: GOLD, mt: 0.25, fontSize: 18 }} />
+              <LockIcon color="primary" sx={{ mt: 0.25, fontSize: 18 }} />
               <Box sx={{ flex: 1 }}>
                 <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.5 }}>
                   Authorisation Required
@@ -832,30 +889,14 @@ const ChatComponent = ({
                 <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
                   {pendingAuth.purpose ||
                     "To read your transactions, the assistant needs your permission."}{" "}
-                  Click below to authorise access via WSO2 Identity Platform.
+                  Click below to authorise access via Choreo Identity Server.
                 </Typography>
                 <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5, mb: 1 }}>
                   {pendingAuth.scopes.map((scope) => (
-                    <Chip
-                      key={scope}
-                      label={scope}
-                      size="small"
-                      variant="outlined"
-                      sx={{ fontSize: "0.65rem", borderColor: GOLD, color: GOLD }}
-                    />
+                    <Chip key={scope} label={scope} size="small" variant="outlined" sx={goldChipSx} />
                   ))}
                 </Box>
-                <Button
-                  variant="contained"
-                  size="small"
-                  onClick={handleAuthorize}
-                  sx={{
-                    bgcolor: GOLD,
-                    "&:hover": { bgcolor: "#7a5a20" },
-                    textTransform: "none",
-                    fontWeight: 600,
-                  }}
-                >
+                <Button variant="contained" size="small" onClick={handleAuthorize}>
                   Authorise Access
                 </Button>
               </Box>
@@ -868,9 +909,9 @@ const ChatComponent = ({
       {pendingTaxTask && (
         <>
           <Divider />
-          <Box sx={{ px: 2, py: 1.5, bgcolor: "#fffde7" }}>
+          <Box sx={{ px: 2.5, py: 1.5, bgcolor: "var(--boa-gold-soft)" }}>
             <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1 }}>
-              <AccountBalanceIcon sx={{ color: GOLD, mt: 0.25, fontSize: 18 }} />
+              <AccountBalanceIcon color="primary" sx={{ mt: 0.25, fontSize: 18 }} />
               <Box sx={{ flex: 1 }}>
                 <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.5 }}>
                   {pendingTaxTask.title}
@@ -884,13 +925,7 @@ const ChatComponent = ({
                       Provisional until reviewed:
                     </Typography>
                     {pendingTaxTask.evidence_needed.map((relief) => (
-                      <Chip
-                        key={relief}
-                        label={relief}
-                        size="small"
-                        variant="outlined"
-                        sx={{ fontSize: "0.65rem", borderColor: GOLD, color: GOLD }}
-                      />
+                      <Chip key={relief} label={relief} size="small" variant="outlined" sx={goldChipSx} />
                     ))}
                   </Box>
                 )}
@@ -909,12 +944,6 @@ const ChatComponent = ({
                     size="small"
                     onClick={() => answerTaxTask(true)}
                     disabled={!isConnected}
-                    sx={{
-                      bgcolor: GOLD,
-                      "&:hover": { bgcolor: "#7a5a20" },
-                      textTransform: "none",
-                      fontWeight: 600,
-                    }}
                   >
                     {TAX_TASK_ACTIONS[pendingTaxTask.kind][0]}
                   </Button>
@@ -923,13 +952,6 @@ const ChatComponent = ({
                     size="small"
                     onClick={() => answerTaxTask(false)}
                     disabled={!isConnected}
-                    sx={{
-                      borderColor: GOLD,
-                      color: GOLD,
-                      "&:hover": { borderColor: "#7a5a20" },
-                      textTransform: "none",
-                      fontWeight: 600,
-                    }}
                   >
                     {TAX_TASK_ACTIONS[pendingTaxTask.kind][1]}
                   </Button>
@@ -941,38 +963,53 @@ const ChatComponent = ({
       )}
 
       {/* Input area */}
-      <Divider />
-      <Box sx={{ px: 1.5, py: 1, display: "flex", alignItems: "flex-end", gap: 1 }}>
-        <TextField
-          fullWidth
-          multiline
-          maxRows={3}
-          size="small"
-          placeholder={isConnected ? placeholder : "Connecting..."}
-          value={inputValue}
-          onChange={(e) => setInputValue(e.target.value)}
-          onKeyDown={handleKeyDown}
-          disabled={!isConnected}
-          variant="outlined"
-          sx={{
-            "& .MuiOutlinedInput-root": {
-              "&.Mui-focused fieldset": { borderColor: GOLD },
-            },
-          }}
-        />
-        <IconButton
-          onClick={sendMessage}
-          disabled={!isConnected || !inputValue.trim()}
-          sx={{
-            bgcolor: GOLD,
-            color: "#fff",
-            mb: 0.25,
-            "&:hover": { bgcolor: "#7a5a20" },
-            "&.Mui-disabled": { bgcolor: "#ccc", color: "#fff" },
-          }}
-        >
-          <SendIcon fontSize="small" />
-        </IconButton>
+      <Box sx={{ px: 2.5, pt: 1.5, pb: 2, borderTop: 1, borderColor: "divider", display: "flex", flexDirection: "column", gap: 1.25 }}>
+        {suggestions.length > 0 && (
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
+            {suggestions.map((s) => (
+              <Chip
+                key={s}
+                label={s}
+                variant="outlined"
+                clickable
+                disabled={!isConnected || isTyping}
+                onClick={() => sendText(s)}
+                sx={{ fontWeight: 500, borderColor: "divider", bgcolor: "background.paper" }}
+              />
+            ))}
+          </Box>
+        )}
+        <Box sx={{ display: "flex", alignItems: "flex-end", gap: 1 }}>
+          <TextField
+            fullWidth
+            multiline
+            maxRows={3}
+            placeholder={isConnected ? placeholder : "Connecting..."}
+            value={inputValue}
+            onChange={(e) => setInputValue(e.target.value)}
+            onKeyDown={handleKeyDown}
+            disabled={!isConnected}
+            variant="outlined"
+            inputProps={{ "aria-label": "Message the assistant" }}
+            sx={{ "& .MuiOutlinedInput-root": { borderRadius: "12px", bgcolor: "background.default" } }}
+          />
+          <IconButton
+            onClick={sendMessage}
+            disabled={!isConnected || !inputValue.trim()}
+            aria-label="Send"
+            sx={{
+              width: 48,
+              height: 48,
+              borderRadius: "12px",
+              bgcolor: "primary.main",
+              color: "primary.contrastText",
+              "&:hover": { bgcolor: "primary.dark" },
+              "&.Mui-disabled": { bgcolor: "action.disabledBackground", color: "action.disabled" },
+            }}
+          >
+            <SendIcon fontSize="small" />
+          </IconButton>
+        </Box>
       </Box>
     </Box>
   );
@@ -983,6 +1020,10 @@ ChatComponent.propTypes = {
   secured: PropTypes.bool,
   title: PropTypes.string,
   placeholder: PropTypes.string,
+  subtitle: PropTypes.string,
+  headerAction: PropTypes.node,
+  suggestions: PropTypes.arrayOf(PropTypes.string),
+  height: PropTypes.oneOfType([PropTypes.number, PropTypes.string]),
 };
 
 export default ChatComponent;

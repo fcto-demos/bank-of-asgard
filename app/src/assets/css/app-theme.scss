@@ -1,0 +1,200 @@
+// Signed-in app theme: CSS variables for the two looks (Nordic Light, Midnight Gold), keyed on
+// <html data-boa-theme>, which ThemeModeProvider sets. MUI components get the same colours from
+// src/theme/theme.js; these variables cover what MUI's palette has no slot for and the legacy
+// Bootstrap/SCSS forms still used inside signed-in pages (passkeys, TOTP, password, business
+// admin). Everything below is scoped to .app-shell, so the public site keeps its look.
+
+:root,
+[data-boa-theme="light"] {
+  --boa-bg: #F7F5F0;
+  --boa-card: #FFFFFF;
+  --boa-border: #E8E2D6;
+  --boa-head: #FFFFFF;
+  --boa-text: #1F1B16;
+  --boa-muted: #665F55;
+  --boa-gold: #8A6424;
+  --boa-gold-hover: #6F4F1B;
+  --boa-on-gold: #FFFFFF;
+  --boa-gold-soft: #F3EBDD;
+  --boa-chat: #FBFAF7;
+  --boa-user-bubble: #1F1B16;
+  --boa-on-user: #FFFFFF;
+  --boa-agent-bubble: #F1ECE2;
+  --boa-input: #FFFFFF;
+  --boa-ok: #2E6B31;
+  --boa-ok-bg: #E6F2E6;
+  --boa-danger: #A8322B;
+  --boa-danger-bg: #FBEDEB;
+  --boa-shadow: 0 1px 2px rgba(31, 27, 22, .04), 0 8px 24px rgba(31, 27, 22, .05);
+}
+
+[data-boa-theme="midnight"] {
+  --boa-bg: #14130F;
+  --boa-card: #1E1C18;
+  --boa-border: #2E2A23;
+  --boa-head: #0F0E0B;
+  --boa-text: #F3EEE4;
+  --boa-muted: #A79F92;
+  --boa-gold: #D4AE66;
+  --boa-gold-hover: #E3C68E;
+  --boa-on-gold: #14130F;
+  --boa-gold-soft: #2E2717;
+  --boa-chat: #191714;
+  --boa-user-bubble: #D4AE66;
+  --boa-on-user: #14130F;
+  --boa-agent-bubble: #27241F;
+  --boa-input: #14130F;
+  --boa-ok: #8FD18F;
+  --boa-ok-bg: #1E2B1E;
+  --boa-danger: #F2A7A2;
+  --boa-danger-bg: #3A1F1D;
+  --boa-shadow: none;
+  color-scheme: dark;
+}
+
+.app-shell {
+  min-height: calc(100vh - 72px);
+  background: var(--boa-bg);
+  color: var(--boa-text);
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+
+  // Legacy page wrappers: drop the marketing-site spacing and white surfaces.
+  .about_section,
+  .contact_section {
+    background: transparent;
+    color: inherit;
+  }
+
+  .layout_padding {
+    padding-top: 32px;
+    padding-bottom: 48px;
+  }
+
+  .heading_container h2,
+  h5,
+  h6 {
+    color: inherit;
+  }
+
+  .about_section .detail-box,
+  .legacy-card {
+    background: var(--boa-card);
+    border: 1px solid var(--boa-border);
+    border-radius: 16px;
+    box-shadow: var(--boa-shadow);
+    padding: 24px;
+
+    h5,
+    h6 {
+      text-transform: none;
+      letter-spacing: 0;
+    }
+
+    h5 { font-size: 17px; font-weight: 600; margin-bottom: 12px; }
+    h6 { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+  }
+
+  hr { border-color: var(--boa-border); opacity: 1; }
+
+  // Forms inside legacy components (password change, passkeys, TOTP, business admin).
+  .contact_section .contact_form-container {
+    color: inherit;
+
+    label:not(.radio-label),
+    .password-label {
+      text-transform: none;
+      color: var(--boa-muted);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    &.profile-edit label { color: var(--boa-muted); }
+
+    input,
+    select {
+      height: 42px;
+      border: 1px solid var(--boa-border);
+      border-radius: 10px;
+      background-color: var(--boa-input);
+      color: var(--boa-text);
+
+      &::placeholder { color: var(--boa-muted); opacity: .7; }
+
+      &:focus {
+        border-color: var(--boa-gold);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--boa-gold) 20%, transparent);
+      }
+    }
+
+    button:not(.MuiButtonBase-root) {
+      width: auto;
+      height: 40px;
+      padding: 0 16px;
+      margin: 0 8px 12px 0;
+      border: 1px solid var(--boa-gold);
+      border-radius: 10px;
+      background-color: var(--boa-gold);
+      color: var(--boa-on-gold);
+      font-size: 14px;
+      font-weight: 600;
+      text-transform: none;
+      letter-spacing: 0;
+
+      &:hover {
+        background-color: var(--boa-gold-hover);
+        border-color: var(--boa-gold-hover);
+        color: var(--boa-on-gold);
+      }
+
+      &.secondary,
+      &.cancel-button {
+        background-color: transparent;
+        border-color: var(--boa-border);
+        color: var(--boa-text);
+
+        &:hover {
+          background-color: var(--boa-gold-soft);
+          border-color: var(--boa-border);
+          color: var(--boa-text);
+        }
+      }
+
+      &:disabled,
+      &.disabled {
+        opacity: .5;
+        cursor: not-allowed;
+      }
+    }
+  }
+
+  ul.accounts-list > li {
+    border-bottom-color: var(--boa-border);
+
+    span { color: var(--boa-muted); }
+  }
+
+  .form-buttons { margin-top: 20px; }
+
+  // Transfer pages.
+  .transfer-funds-page {
+    background: transparent;
+    color: var(--boa-text);
+
+    .form-container {
+      background: var(--boa-card);
+      border-color: var(--boa-border);
+      border-radius: 16px;
+      box-shadow: var(--boa-shadow);
+      color: var(--boa-text);
+    }
+
+    label { color: var(--boa-muted); }
+  }
+
+  // Identity verification status strip above the dashboard.
+  .identity-verification-message {
+    background: var(--boa-gold-soft);
+    border-bottom-color: var(--boa-border);
+    color: var(--boa-text);
+  }
+}

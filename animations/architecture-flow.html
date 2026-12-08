@@ -306,9 +306,9 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
       <button type="button" data-v="0" aria-pressed="true" title="First request of the session: consent, agent login and OBO exchange are shown">First call</button><button type="button" data-v="1" title="Same session, later request: tokens come from the cache">Cached</button>
     </span>
   </span>
-  <span class="af-opt">AI Guardrails
-    <span class="af-seg" role="group" data-af-opt="guard">
-      <button type="button" data-v="0" aria-pressed="true" title="The coordinator's LLM calls use boa-llm-v1">Off · v1</button><button type="button" data-v="1" title="The app's AI Guardrails toggle: the coordinator's LLM calls use boa-llm-v2">On · v2</button>
+  <span class="af-opt">Gateway
+    <span class="af-seg" role="group" data-af-opt="guard" aria-label="Gateway route">
+      <button type="button" data-v="0" aria-pressed="true" title="The app's switch on Unmanaged: the coordinator's LLM calls use boa-llm-v1, without guardrails">Unmanaged · v1</button><button type="button" data-v="1" title="The app's switch on Managed: the coordinator's LLM calls use boa-llm-v2, with guardrails">Managed · v2</button>
     </span>
   </span>
 </div>
@@ -493,7 +493,7 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
   const work = (at, chip, label, detail, x) => check(at, 'CALL', chip, label, detail, Object.assign({ work: true }, x));
 
   // One LLM round trip: agent → gateway → model → gateway → agent. Only Saga's calls
-  // follow the app's AI Guardrails toggle (boa-llm-v2); the sub-agents, Picsou and
+  // follow the app's Managed / Unmanaged switch (Managed = boa-llm-v2); the sub-agents, Picsou and
   // Penible always use v1.
   function llm(from, purpose, reply, answer, o) {
     const guarded = o.guard && from === 'saga';

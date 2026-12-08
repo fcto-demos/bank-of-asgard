@@ -8,7 +8,7 @@ Use POST /admin/provision to seed demo data for a given user_sub.
 import random
 import uuid
 from datetime import datetime, timedelta
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 # In-memory store: user_sub -> list of transaction dicts
 transaction_store: Dict[str, List[dict]] = {}
@@ -30,6 +30,12 @@ MERCHANTS = {
     "salary": ["Asgard Employer Inc."],
     "transfer": ["Bank Transfer"],
 }
+
+# Purchases in these categories are paid with the Live+ credit card (payment_method "card");
+# everything else, salary and transfers included, goes through the account. The card's
+# balance is what its purchases of the last CARD_STATEMENT_DAYS days owe.
+CARD_CATEGORIES = {"dining", "entertainment", "shopping", "travel"}
+CARD_STATEMENT_DAYS = 30
 
 DEBIT_AMOUNTS = {
     "dining": (12.0, 120.0),
@@ -211,7 +217,29 @@ def generate_sample_transactions(
             "balance_after": balance,
             "reference": reference,
             "status": "completed",
+            "payment_method": "card" if tx_type == "debit" and category in CARD_CATEGORIES else "account",
         })
 
     # Return most recent first
     return list(reversed(transactions))
+
+
+
+def account_balances(txns: List[dict], today: Optional[datetime] = None) -> Tuple[Optional[float], Optional[float]]:
+    """
+    The balances the dashboard shows, derived from a user's provisioned transactions
+    (most recent first): the account balance after the latest transaction, and the credit
+    card balance, i.e. what the last CARD_STATEMENT_DAYS days of card purchases owe (negative).
+
+    The card total is the sum of the transactions marked payment_method "card", so it always
+    matches what the transaction list shows. It is not a separate ledger: card purchases also
+    count in the account's running balance. Both are None when nothing is provisioned.
+    """
+    if not txns:
+        return None, None
+    since = ((today or datetime.now()) - timedelta(days=CARD_STATEMENT_DAYS)).strftime("%Y-%m-%d")
+    card = sum(
+        t["amount"] for t in txns
+        if t.get("payment_method") == "card" and t["date"] >= since
+    )
+    return txns[0]["balance_after"], round(card, 2)

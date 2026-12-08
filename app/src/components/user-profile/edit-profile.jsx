@@ -1,7 +1,7 @@
 /**
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC.
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs LLC licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,7 @@ import { useState, useEffect } from "react";
 import PropTypes from "prop-types";
 import { useAsgardeo } from "@asgardeo/react";
 import { useSnackbar } from "notistack";
+import { Box, Button, TextField } from "@mui/material";
 import CountrySelect from "../country-select";
 import { environmentConfig } from "../../util/environment-util";
 
@@ -133,63 +134,31 @@ const EditProfile = ({ userInfo, onUpdateSuccess, onCancel }) => {
     }
   };
 
-  return (
-    <>
-      <div className="heading_container ">
-        <h2>User Profile - Edit</h2>
-      </div>
-      <div className="detail-box user-profile">
-        <div className="row">
-          <div className="col-md-6 px-0">
-            <div className="img_container">
-              <div className="img-box">
-                <div className="contact_section">
-                  <form onSubmit={handleSubmit} className="contact_form-container profile-edit">
-                    <ul className="details-list">
-                      <li>
-                        <div className="row">
-                          <div className="col-md-6">
-                            <label>First Name:</label>
-                            <input type="text" name="givenName" placeholder="First Name" value={formData.givenName} onChange={(e) => setFormData({ ...formData, givenName: e.target.value })} />
-                          </div>
-                          <div className="col-md-6">
-                            <label>Last Name:</label>
-                            <input type="text" name="familyName" placeholder="Last Name" value={formData.familyName} onChange={(e) => setFormData({ ...formData, familyName: e.target.value })} />
-                          </div>
-                        </div>
-                      </li>
-                      <li>
-                        <label>Date of Birth:</label>
-                        <input type="date" name="dob" placeholder="Date of Birth" value={formData.dob} onChange={(e) => setFormData({ ...formData, dob: e.target.value })} />
-                      </li>
-                      <li>
-                        <label>Email:</label>
-                        <input type="email" name="email" placeholder="Email" value={formData.email} onChange={(e) => setFormData({ ...formData, email: e.target.value })} />
-                      </li>
-                      <li>
-                        <label>Mobile:</label>
-                        <input type="tel" name="mobile" placeholder="Phone Number" value={formData.mobile} onChange={(e) => setFormData({ ...formData, mobile: e.target.value })} />
-                      </li>
-                      <li>
-                        <label>Country</label>
-                        <CountrySelect
-                          value={formData.country}
-                          onChange={(/** @type {{code: string, label: string, phone: string} | ""} */ value) => setFormData({ ...formData, country: value ? value.label : "" })} />
-                      </li>
-                    </ul>
+  const field = (/** @type {keyof typeof formData} */ name) => ({
+    name,
+    value: formData[name],
+    onChange: (/** @type {React.ChangeEvent<HTMLInputElement>} */ e) => setFormData({ ...formData, [name]: e.target.value }),
+    fullWidth: true,
+  });
 
-                    <div className="form-buttons">
-                      <button type="submit">Update Profile</button>
-                      <button type="button" className="cancel-button secondary" onClick={onCancel} style={{ marginLeft: "10px" }}>Cancel</button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </>
+  return (
+    <Box component="form" onSubmit={handleSubmit} sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 2 }}>
+        <TextField label="First name" autoComplete="given-name" {...field("givenName")} />
+        <TextField label="Last name" autoComplete="family-name" {...field("familyName")} />
+      </Box>
+      <TextField label="Date of birth" type="date" slotProps={{ inputLabel: { shrink: true } }} {...field("dob")} />
+      <TextField label="Email" type="email" autoComplete="email" {...field("email")} />
+      <TextField label="Mobile" type="tel" autoComplete="tel" {...field("mobile")} />
+      <CountrySelect
+        label="Country"
+        value={formData.country}
+        onChange={(/** @type {{code: string, label: string, phone: string} | ""} */ value) => setFormData({ ...formData, country: value ? value.label : "" })} />
+      <Box sx={{ display: "flex", gap: 1, mt: 1 }}>
+        <Button type="submit" variant="contained">Save changes</Button>
+        <Button type="button" variant="outlined" color="inherit" onClick={onCancel} sx={{ borderColor: "divider" }}>Cancel</Button>
+      </Box>
+    </Box>
   );
 }
 

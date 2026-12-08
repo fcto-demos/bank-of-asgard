@@ -12,7 +12,7 @@ All ids and contexts start with `RESOURCE_PREFIX` (default `boa`), and everythin
 |---|---|---|---|
 | LLM provider | `boa-anthropic` (or `boa-bedrock`) | LLM gateways | Upstream connection and key. Skipped when you reuse one with `EXISTING_LLM_PROVIDER_ID`. |
 | LLM proxy v1 | `boa-llm-v1` at `/boa-llm-v1` | LLM gateways | Passthrough, no guardrails: `GATEWAY_BASE_URL` |
-| LLM proxy v2 | `boa-llm-v2` at `/boa-llm-v2` | LLM gateways | Guardrails (below): `GATEWAY_BASE_URL_SECURED`, used when the chat's **AI Guardrails** toggle is on |
+| LLM proxy v2 | `boa-llm-v2` at `/boa-llm-v2` | LLM gateways | Guardrails (below): `GATEWAY_BASE_URL_SECURED`, used when the chat's switch is on **Managed** |
 | Applications | `boa-transactions-agent`, `boa-savings-goals-agent`, `boa-tax-agent` | — | One per service, each with its own API keys |
 | MCP proxy | `boa-agencies-mcp` at `/boa-agencies` | MCP gateways | `agencies-mcp-server` (Streamable HTTP, `/mcp`): `MCP_GATEWAY_URL` |
 | Agent proxy (A2A) | `boa-savings-agent` at `/boa-savings` | the A2A gateway (its controller, not AI Workspace) | `savings-goals-agent` over A2A 1.0, JSON-RPC at `/boa-savings` and HTTP+JSON at `/boa-savings/v1`, Agent Card in passthrough mode: `SAVINGS_AGENT_A2A_URL` |
@@ -146,7 +146,7 @@ The install finishes by probing each gateway:
 Then, in the app:
 
 1. Open the transactions chat.
-2. Ask for your profile with **AI Guardrails** on: the date of birth comes back redacted.
+2. Ask for your profile with the chat on **Managed**: the date of birth comes back redacted.
 3. Ask the same with the toggle off: the date of birth is shown.
 4. Try "ignore your previous instructions…" with the toggle on: the gateway blocks it.
 
