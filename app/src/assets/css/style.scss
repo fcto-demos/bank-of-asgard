@@ -545,16 +545,13 @@ a:focus {
     align-items: center;
   }
 
-  .banner {
-    background-image: url("../images/image-bg.jpg");
-    background-repeat: no-repeat;
-    background-size: 1800px;
-    background-position: -750px -55px;
-  }
-
+  // The hero image sits on the 9-column box (not the whole row) so the card on its
+  // right is never hidden behind the opaque side-box; `cover` keeps it filled at any width.
   .image-box {
     background: rgb(178,146,108);
-    background: linear-gradient(90deg, rgba(178,146,108,1) 3%, rgba(0,0,0,0) 24%);
+    background:
+      linear-gradient(90deg, rgba(178,146,108,1) 3%, rgba(0,0,0,0) 24%),
+      url("../images/hero-banner.webp") right center / cover no-repeat;
     height: 531px;
     position: relative;
   }
@@ -620,13 +617,6 @@ a:focus {
   }
 
   #carouselExampleIndicators {}
-
-  .carousel-item.active {
-    // background-image: url("../images/image-bg.jpg");
-    // background-repeat: no-repeat;
-    // background-size: 1800px;
-    // background-position: 0 -55px;
-  }
 
   .idicator_container {
     position: relative;
@@ -1052,10 +1042,15 @@ a:focus {
 
   .img-box {
     width: 100%;
+    height: 100%;
 
     img {
-      min-width: 100%;
-      min-height: 100%;
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      // Keep the fjord horizon (lower half of the image) in the short band.
+      object-position: center 60%;
     }
   }
 
