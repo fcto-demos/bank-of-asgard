@@ -23,8 +23,19 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from typing import Any
+
+from dotenv import load_dotenv
+
+# a2a-sdk wraps its request handlers, dispatchers and task stores in OTel spans, several per
+# A2A call and none of them GenAI spans. Under amp-instrument they all go to Agent Manager
+# with the agent's real spans, so they are off unless OTEL_INSTRUMENTATION_A2A_SDK_ENABLED=true.
+# The SDK reads that variable once, when a2a.utils.telemetry is first imported, so the default
+# is set here, before any a2a import; .env is loaded first so it can switch them back on.
+load_dotenv()
+os.environ.setdefault("OTEL_INSTRUMENTATION_A2A_SDK_ENABLED", "false")
 
 from a2a.helpers import get_data_parts, get_text_parts, new_data_part, new_message, new_text_part
 from a2a.server.agent_execution import AgentExecutor, RequestContext

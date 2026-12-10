@@ -5,6 +5,8 @@ ignore = ["E501"]
 [lint.per-file-ignores]
 # Logging must be configured before asgardeo/traceloop imports — ordering is intentional
 "**/service.py" = ["E402"]
+# OTEL_INSTRUMENTATION_A2A_SDK_ENABLED must be set before a2a-sdk is first imported
+"**/a2a_server.py" = ["E402"]
 # Enum string values (OAuth grant type names) trigger S105 false positives
 "auth/models.py" = ["S105"]
 

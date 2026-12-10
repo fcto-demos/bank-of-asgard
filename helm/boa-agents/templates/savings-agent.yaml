@@ -41,6 +41,7 @@
 {{- $_ := set $base "AMP_TRACE_CONTENT" (ternary "true" "false" $c.amp.traceContent) }}
 {{- $_ := set $base "AMP_AGENT_VERSION" ($c.amp.agentVersion | default ($c.image.tag | default $.Chart.AppVersion)) }}
 {{- $_ := set $base "AMP_DEBUG" (ternary "1" "0" $c.amp.debug) }}
+{{- $_ := set $base "OTEL_INSTRUMENTATION_A2A_SDK_ENABLED" (ternary "true" "false" $c.amp.a2aSdkTracing) }}
 {{- if $c.amp.caBundle.configMap }}
 {{- $_ := set $base "OTEL_EXPORTER_OTLP_CERTIFICATE" (printf "/etc/amp-ca/%s" $c.amp.caBundle.key) }}
 {{- end }}

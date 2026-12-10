@@ -778,6 +778,8 @@ The Savings Goals Agent is an [A2A](https://a2a-protocol.org) 1.0 agent (a2a-sdk
 
 The card advertises `/` and `/v1`, which the WSO2 AI Gateway agent proxy forwards to. The `/rpc` and `/rest` aliases are for Agent Manager: when the agent is deployed there as an A2A agent, its gateway serves the bindings on `<context>/rpc` and `<context>/rest` and forwards those paths unchanged.
 
+a2a-sdk wraps its own request handling in OpenTelemetry spans, several per A2A call and none of them GenAI spans. The agent turns them off by default, so only its own spans reach Agent Manager. To export them as well, set `OTEL_INSTRUMENTATION_A2A_SDK_ENABLED=true` in `savings-goals-agent/.env`, in the agent's environment in Agent Manager, or with `savingsAgent.amp.a2aSdkTracing: true` in the Helm chart.
+
 Every A2A request needs the `A2A-Version: 1.0` header (the a2a-sdk client adds it) and the same credential as before: a bearer agent token whose audience is `EXPECTED_AUDIENCE`, or the inbound API key when one is set. The request is one message with a single data part carrying the fields the REST body had. The reply is one message with a data part holding the same JSON the REST route returns (`status`, `goal_name`, `suggested_monthly_amount`, `projected_balances`, `message`), plus a text part with the recommendation. There are no tasks or streaming: the agent answers in one shot.
 
 ```bash

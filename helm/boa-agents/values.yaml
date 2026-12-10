@@ -184,6 +184,9 @@ savingsAgent:
     agentVersion: ""
     # AMP_DEBUG: debug logging of the instrumentation itself.
     debug: false
+    # OTEL_INSTRUMENTATION_A2A_SDK_ENABLED: also export a2a-sdk's own spans (request
+    # handlers, dispatchers; several per A2A call, no GenAI data). Off by default.
+    a2aSdkTracing: false
     # OTEL_EXPORTER_OTLP_CERTIFICATE: CA bundle for an https otelEndpoint signed by a private
     # CA. It REPLACES the trust store, so the bundle must hold certifi's roots plus the
     # private CA (see the main README). Name a ConfigMap holding it; empty = system store.
