@@ -23,9 +23,14 @@ from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
-from opentelemetry import baggage, propagate
+from opentelemetry import baggage, propagate, trace
 from opentelemetry.context import attach, detach
-from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import GEN_AI_CONVERSATION_ID
+from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
+    GEN_AI_AGENT_NAME, GEN_AI_CONVERSATION_ID, GEN_AI_OPERATION_NAME, GEN_AI_PROVIDER_NAME,
+    GenAiOperationNameValues,
+)
+from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
+from opentelemetry.trace import SpanKind
 from traceloop.sdk.tracing import set_conversation_id
 from pydantic import BaseModel, PrivateAttr
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -597,7 +602,36 @@ async def _suggest_goal_a2a(data: dict) -> dict:
     return await _suggest_goal(SuggestGoalRequest.model_validate(data))
 
 
+_tracer = trace.get_tracer(__name__)
+_AGENT_NAME = "Savings Agent"
+# Same gen_ai.provider.name the Coordinator puts on its `invoke_agent Savings Agent` span.
+_AGENT_PROVIDER = "bank_of_asgard"
+
+
 async def _suggest_goal(req: SuggestGoalRequest) -> dict:
+    """One `invoke_agent Savings Agent` SERVER span per request, with the LLM spans under it.
+
+    It is this agent's own root in Agent Manager: without it, the agent exports only LLM
+    spans whose parent (the Coordinator's CLIENT span) lives in another agent's trace data,
+    and Agent Manager lists no trace for this agent. a2a-sdk's spans used to fill that role
+    by accident, until they were turned off (a2a_server.py)."""
+    with _tracer.start_as_current_span(
+        f"{GenAiOperationNameValues.INVOKE_AGENT.value} {_AGENT_NAME}",
+        kind=SpanKind.SERVER,
+        attributes={
+            GEN_AI_OPERATION_NAME: GenAiOperationNameValues.INVOKE_AGENT.value,
+            GEN_AI_PROVIDER_NAME: _AGENT_PROVIDER,
+            GEN_AI_AGENT_NAME: _AGENT_NAME,
+        },
+    ) as span:
+        try:
+            return await _suggest_goal_traced(req)
+        except Exception as e:
+            span.set_attribute(ERROR_TYPE, type(e).__qualname__)
+            raise
+
+
+async def _suggest_goal_traced(req: SuggestGoalRequest) -> dict:
     set_transaction(req.transaction_id)
 
     logger.info ("--> Entering savings agent code")
