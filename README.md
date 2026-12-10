@@ -772,9 +772,11 @@ The Savings Goals Agent is an [A2A](https://a2a-protocol.org) 1.0 agent (a2a-sdk
 | Path | What |
 |------|------|
 | `GET /.well-known/agent-card.json` | Agent Card: skill `suggest-savings-goal`, both bindings, security schemes. Public, no token. |
-| `POST /` | JSON-RPC binding (`SendMessage`, ...) |
-| `POST /v1/message:send` | HTTP+JSON binding (and the rest of `/v1/...`) |
+| `POST /` (also `/rpc`) | JSON-RPC binding (`SendMessage`, ...) |
+| `POST /v1/message:send` (also `/rest/message:send`) | HTTP+JSON binding (and the rest of `/v1/...`, also under `/rest/...`) |
 | `POST /suggest-goal` | The previous plain REST route, kept for callers not on A2A yet |
+
+The card advertises `/` and `/v1`, which the WSO2 AI Gateway agent proxy forwards to. The `/rpc` and `/rest` aliases are for Agent Manager: when the agent is deployed there as an A2A agent, its gateway serves the bindings on `<context>/rpc` and `<context>/rest` and forwards those paths unchanged.
 
 Every A2A request needs the `A2A-Version: 1.0` header (the a2a-sdk client adds it) and the same credential as before: a bearer agent token whose audience is `EXPECTED_AUDIENCE`, or the inbound API key when one is set. The request is one message with a single data part carrying the fields the REST body had. The reply is one message with a data part holding the same JSON the REST route returns (`status`, `goal_name`, `suggested_monthly_amount`, `projected_balances`, `message`), plus a text part with the recommendation. There are no tasks or streaming: the agent answers in one shot.
 

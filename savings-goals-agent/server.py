@@ -14,11 +14,13 @@ import httpx
 import jwt as pyjwt
 import uvicorn
 import yaml
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langchain_anthropic import ChatAnthropic
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from opentelemetry import baggage, propagate
@@ -258,6 +260,9 @@ def _verify_token(token: str) -> None:
     for key_data in signing_keys:
         try:
             public_key = pyjwt.algorithms.RSAAlgorithm.from_jwk(key_data)
+            if not isinstance(public_key, RSAPublicKey):
+                # from_jwk also parses private keys; a JWKS must only publish public ones.
+                raise ValueError("JWKS entry is not an RSA public key")
             pyjwt.decode(
                 token,
                 public_key,
@@ -311,13 +316,6 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         # Agent Card is public by A2A design: it describes how to authenticate.
         if request.url.path in _PUBLIC_PATHS and request.method in ("GET", "HEAD"):
             return await call_next(request)
-
-        # Debug: dump every inbound header with its full value, credentials included —
-        # to see what the fronting gateway actually forwards. Remove once diagnosed.
-        logger.info(
-            "Inbound %s %s headers: %s",
-            request.method, request.url.path, request.headers.items(),
-        )
 
         if INBOUND_API_KEY:
             presented = request.headers.get(INBOUND_API_KEY_HEADER)
@@ -442,6 +440,7 @@ def _build_gateway_auth() -> httpx.Auth:
     ))
 
 
+llm: BaseChatModel
 if _use_gateway:
     logger.info("LLM routing via WSO2 API Gateway (provider=%s, v1/unsecured)", _llm_provider)
     _gw_auth = _build_gateway_auth()

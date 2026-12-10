@@ -70,8 +70,10 @@ If the model returns something that will not parse as JSON, the agent degrades r
 A2A 1.0 over a2a-sdk 1.x (`a2a_server.py`), on the same FastAPI app and port as before:
 
 - `GET /.well-known/agent-card.json`: the card, public.
-- `POST /`: the JSON-RPC binding.
-- `POST /v1/message:send` and the rest of `/v1/...`: the HTTP+JSON binding.
+- `POST /`: the JSON-RPC binding. Also served on `/rpc`.
+- `POST /v1/message:send` and the rest of `/v1/...`: the HTTP+JSON binding. Also served under `/rest/...`.
+
+The card advertises `/` and `/v1`. The `/rpc` and `/rest` aliases match the paths Agent Manager's gateway forwards to when the agent is deployed there as an A2A agent.
 
 Every operation request needs `A2A-Version: 1.0`; without it, the SDK answers with a version error. A request is one `SendMessage` whose message has a single data part, holding the fields the REST body had: `subscription_summary`, `spending_summary`, `monthly_recoverable`, and optionally `user_sub` and `transaction_id`. A missing or invalid field returns JSON-RPC `-32602` (invalid params). The reply is a single `Message`, never a `Task`. Its data part carries the fields listed above, and a text part carries `message`.
 

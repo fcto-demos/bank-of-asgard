@@ -4,8 +4,12 @@ Mounted on server.py's FastAPI app, next to the REST `/suggest-goal` route, so b
 the same auth middleware, trace propagation and port. What it serves:
 
     GET  /.well-known/agent-card.json   the Agent Card — public, as A2A discovery requires
-    POST /                              JSON-RPC binding (SendMessage, ...)
-    POST /v1/message:send               HTTP+JSON binding (and the rest of /v1/...)
+    POST /       (also /rpc)            JSON-RPC binding (SendMessage, ...)
+    POST /v1/message:send               HTTP+JSON binding (and the rest of /v1/...;
+         (also /rest/message:send)      the same routes under /rest/...)
+
+The /rpc and /rest aliases are what Agent Manager's gateway forwards to: it serves an A2A
+agent's bindings on <context>/rpc and <context>/rest and keeps those paths upstream.
 
 A caller sends one Message with a single data part carrying the same JSON fields as the
 REST body (subscription_summary, spending_summary, monthly_recoverable, optional user_sub
@@ -37,14 +41,21 @@ from a2a.types import (
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH, PROTOCOL_VERSION_1_0, TransportProtocol
 from a2a.utils.errors import InvalidParamsError
 from fastapi import FastAPI
+from starlette.routing import BaseRoute, Mount
 
 logger = logging.getLogger(__name__)
 
 # Paths the bindings are served on, relative to the agent's base URL. The WSO2 AI Gateway's
-# agent proxy uses the same prefixes (gateway-setup/provision.py, A2A_TRANSPORTS), so a
-# gateway path maps onto the same path here once the proxy's context is stripped.
+# agent proxy uses the same prefixes (gateway-setup/a2a_controller.py, TRANSPORTS), so a
+# gateway path maps onto the same path here once the proxy's context is stripped. The card
+# advertises these.
 JSONRPC_PATH = "/"
 REST_PATH_PREFIX = "/v1"
+# Aliases for Agent Manager's gateway, which forwards <context>/rpc and <context>/rest/...
+# upstream unchanged. Without them a POST to /rpc fell through to the SDK's /{tenant} mount
+# and Starlette answered 307 -> /rpc/, a redirect to the pod's in-cluster host.
+JSONRPC_ALIAS_PATH = "/rpc"
+REST_ALIAS_PATH_PREFIX = "/rest"
 AGENT_CARD_PATH = AGENT_CARD_WELL_KNOWN_PATH
 
 SuggestGoal = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -187,11 +198,31 @@ def mount_a2a(app: FastAPI, suggest_goal: SuggestGoal, card: AgentCard) -> None:
         task_store=InMemoryTaskStore(),
         agent_card=card,
     )
+    jsonrpc_routes = [
+        *create_jsonrpc_routes(handler, rpc_url=JSONRPC_PATH),
+        *create_jsonrpc_routes(handler, rpc_url=JSONRPC_ALIAS_PATH),
+    ]
+    # create_rest_routes ends with a Mount('/{tenant}') catch-all. The /rest aliases must
+    # come before it, or it takes "rest" as a tenant name and they are never reached. The
+    # alias set's own tenant mount is dropped: this agent has no tenants.
+    rest = create_rest_routes(handler, path_prefix=REST_PATH_PREFIX)
+    rest_aliases = [
+        r for r in create_rest_routes(handler, path_prefix=REST_ALIAS_PATH_PREFIX)
+        if not isinstance(r, Mount)
+    ]
+    rest_routes: list[BaseRoute] = [
+        *(r for r in rest if not isinstance(r, Mount)),
+        *rest_aliases,
+        *(r for r in rest if isinstance(r, Mount)),
+    ]
     add_a2a_routes_to_fastapi(
         app,
         agent_card_routes=create_agent_card_routes(card, card_url=AGENT_CARD_PATH),
-        jsonrpc_routes=create_jsonrpc_routes(handler, rpc_url=JSONRPC_PATH),
-        rest_routes=create_rest_routes(handler, path_prefix=REST_PATH_PREFIX),
+        jsonrpc_routes=jsonrpc_routes,
+        rest_routes=rest_routes,
     )
     endpoints = ", ".join(f"{i.protocol_binding} {i.url}" for i in card.supported_interfaces)
-    logger.info("A2A %s endpoints: %s (card %s)", PROTOCOL_VERSION_1_0, endpoints, AGENT_CARD_PATH)
+    logger.info(
+        "A2A %s endpoints: %s (card %s; also served on %s and %s/...)",
+        PROTOCOL_VERSION_1_0, endpoints, AGENT_CARD_PATH, JSONRPC_ALIAS_PATH, REST_ALIAS_PATH_PREFIX,
+    )
