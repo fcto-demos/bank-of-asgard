@@ -17,6 +17,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -113,15 +114,26 @@ _opener = urllib.request.build_opener(
 )
 
 
+def multipart(fields: dict[str, str]) -> tuple[bytes, str]:
+    """A multipart/form-data body, as a browser's FormData sends it: (body, content type)."""
+    boundary = f"----gateway-setup-{uuid.uuid4().hex}"
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
+             for name, value in fields.items()]
+    return "".join([*parts, f"--{boundary}--\r\n"]).encode(), f"multipart/form-data; boundary={boundary}"
+
+
 def request(method: str, url: str, data: Any = None, headers: dict[str, str] | None = None,
-            timeout: float = 30) -> tuple[int, Any]:
+            timeout: float = 30, form: bool = False) -> tuple[int, Any]:
     """One HTTP call. Returns (status, parsed JSON body or {"raw": text}). Status 0 means
-    no HTTP answer at all (connection refused, TLS failure, timeout)."""
-    body = json.dumps(data).encode() if data is not None else None
+    no HTTP answer at all (connection refused, TLS failure, timeout). `data` goes as JSON,
+    or with `form` as multipart/form-data (a flat dict of strings)."""
+    body, content_type = None, "application/json"
+    if data is not None:
+        body, content_type = multipart(data) if form else (json.dumps(data).encode(), content_type)
     req = urllib.request.Request(url, data=body, method=method)  # noqa: S310 — URLs come from our own settings
     req.add_header("X-Requested-By", "ai-workspace")
     if body is not None:
-        req.add_header("Content-Type", "application/json")
+        req.add_header("Content-Type", content_type)
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
@@ -144,9 +156,10 @@ def _parse(raw: bytes) -> Any:
         return {"raw": raw.decode(errors="replace")}
 
 
-def api(method: str, path: str, data: Any = None) -> tuple[int, Any]:
-    """Platform API call through the AI Workspace BFF (requires login() first)."""
-    return request(method, f"{AIW}/ai-workspace/proxy/api/v0.9{path}", data)
+def api(method: str, path: str, data: Any = None, form: bool = False) -> tuple[int, Any]:
+    """Platform API call through the AI Workspace BFF (requires login() first). Most
+    resources take JSON; secrets take form data (`form`)."""
+    return request(method, f"{AIW}/ai-workspace/proxy/api/v0.9{path}", data, form=form)
 
 
 def login(attempts: int = 3) -> None:
@@ -179,14 +192,14 @@ def exists(resource: str, rid: str) -> bool:
     return api("GET", f"/{resource}/{rid}")[0] == 200
 
 
-def upsert(resource: str, payload: dict, label: str) -> str:
+def upsert(resource: str, payload: dict, label: str, form: bool = False) -> str:
     """PUT over an existing id, POST a new one. Returns "created" or "updated"."""
     status, _ = api("GET", f"/{resource}/{payload['id']}")
     if status == 200:
-        status, resp = api("PUT", f"/{resource}/{payload['id']}", payload)
+        status, resp = api("PUT", f"/{resource}/{payload['id']}", payload, form=form)
         verb = "updated"
     else:
-        status, resp = api("POST", f"/{resource}", payload)
+        status, resp = api("POST", f"/{resource}", payload, form=form)
         verb = "created"
     if status not in (200, 201):
         sys.exit(f"  {label} {verb} failed: {status} {resp}")

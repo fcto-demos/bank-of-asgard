@@ -25,6 +25,8 @@ def targets() -> list[tuple[str, str]]:
     found = [("applications", c["app"]) for c in pv.CONSUMERS.values()]
     found += [("rest-apis", pv.REST_API["id"]), ("mcp-proxies", pv.MCP_PROXY["id"])]
     found += [("llm-proxies", p["id"]) for p in reversed(list(pv.PROXIES.values()))]
+    # After the proxies that refer to them.
+    found += [("secrets", pv.provider_secret_id(p["id"])) for p in reversed(list(pv.PROXIES.values()))]
     if not pv.EXISTING_PROVIDER_ID:
         found.append(("llm-providers", pv.PROVIDER_ID))
     return found
@@ -33,7 +35,7 @@ def targets() -> list[tuple[str, str]]:
 def undeploy_all(resource: str, rid: str, dry_run: bool) -> bool:
     """A deployed resource cannot be deleted (409 DEPLOYMENT_ACTIVE): undeploy it from
     every gateway first."""
-    if resource == "applications":
+    if resource in ("applications", "secrets"):
         return True
     status, resp = api("GET", f"/{resource}/{rid}/deployments")
     if status != 200:

@@ -111,6 +111,7 @@ Useful options:
 | `--create-project` | Create `PROJECT_ID` if it does not exist. |
 | `--rotate-keys` | Issue new API keys. Otherwise a key from a previous run is kept as long as the gateway accepts it, so re-running never breaks running agents. |
 | `--force` | Overwrite resources with our ids that the installer did not create. `--check` reports these as blockers. |
+| `--verify` | Only run the post-install checks, read-only, against what is on the gateway now: the v1 and v2 proxies answer, the v2 guardrails block an injection and an off-topic request, the provider refuses direct calls, and the MCP, A2A and REST routes reach their backends. Use it after changing the gateway by hand in the console. The LLM probes use the transactions agent's keys from `out/state.json`; for a gateway you set up yourself, export `VERIFY_KEY_V1` and `VERIFY_KEY_V2` instead. |
 
 ### What `--write-env` sets
 
@@ -182,7 +183,7 @@ Every LLM proxy forwards its traffic through its provider's own route on the gat
 
 **Providers the installer creates are locked down instead:**
 1. The provider requires its own API key, in the `X-Provider-Key` header (`PROVIDER_KEY_HEADER`).
-2. The installer issues that key, keeps it in `out/state.json`, and has each proxy add it to forwarded calls with a `set-headers` policy. The step comes last in the chain, so request logs never record it, and the logs exclude the header anyway.
+2. The installer issues that key and keeps it in `out/state.json`. It stores the key in a gateway secret for each proxy and sets the proxy's provider authentication (`provider.auth`: header `X-Provider-Key`, value `{{ secret "<id>" }}`), so the key never appears in the proxy's definition or its policies. The secret ids are derived from the proxy ids, so a re-run or `--rotate-keys` updates the same secrets. The request logs exclude the header anyway.
 3. Agents never see this key.
 
 Verified on AI Gateway 1.2.1:
@@ -193,11 +194,15 @@ Verified on AI Gateway 1.2.1:
 **A reused provider (`EXISTING_LLM_PROVIDER_ID`) is never modified.** To lock one:
 1. Turn on its API-key security with header `X-Provider-Key`.
 2. Issue it a key: `POST /llm-providers/{id}/api-keys`.
-3. Put the key in `EXISTING_PROVIDER_KEY`. The installer then adds `set-headers` to its proxies.
+3. Put the key in `EXISTING_PROVIDER_KEY`. The installer then stores it in a secret and sets it as its proxies' provider authentication.
 
 Every other proxy routed through that provider (other projects' too) needs the same header, or it stops working.
 
 `--check` and the post-install verification probe the provider route without credentials, and warn if it answers. While a provider is open, keep the gateway ports off untrusted networks: bind them to `127.0.0.1` in the gateway's compose file (`127.0.0.1:8443:8443`, and the plain-HTTP `8080` mapping too), or firewall them.
+
+## Moesif analytics with JWT claims (optional)
+
+The gateway's built-in Moesif publisher sends a fixed set of metadata and drops the caller's JWT claims. [policies/moesif-claims-analytics/](policies/moesif-claims-analytics/README.md) is a custom policy that sends its own Moesif event per request: the same request/response facts (model, tokens, cost, sizes, latencies) plus the claims you list (for example `org_name`, `act.sub`). `user_id` and `company_id` can each come from a claim. It has to be built into the gateway image (`filePath` entry in `build.yaml`), configured in the gateway's `config.toml`, and attached directly after `jwt-auth`, so it needs `AUTH_MODE=jwt`. The installer doesn't attach it yet. Its README covers the build, the attachment and how to avoid counting each call twice in Moesif.
 
 ## Remove
 
