@@ -1,0 +1,104 @@
+name: moesif-claims-analytics
+version: v0.1.0
+displayName: Moesif Claims Analytics
+description: |
+  Publishes one Moesif event per request, carrying the request/response facts the
+  built-in Moesif publisher sends (API identity, model, token usage, cost, sizes,
+  latencies) plus a configurable list of claims from the caller's validated JWT.
+
+  The built-in publisher builds Moesif metadata from a fixed set of keys, so claims
+  and custom analytics metadata never reach Moesif. This policy sends its own events
+  straight to the Moesif Collector API instead, batched in the background; it never
+  changes the request or the response and never blocks one.
+
+  Claims are read from the AuthContext an auth policy (jwt-auth) leaves behind, so
+  attach this policy after jwt-auth. Because response policies run in reverse order,
+  that placement also means it sees llm-cost's x-llm-cost and the final status.
+
+  Limits: a request short-circuited by a later policy (a guardrail 422, say) produces
+  no event from this policy; Bedrock binary event-stream responses report no tokens.
+
+parameters:
+  type: object
+  additionalProperties: false
+  properties:
+    claims:
+      title: Claims
+      type: array
+      x-wso2-policy-advanced-param: false
+      description: |
+        JWT claims to publish under metadata.claims, keyed by the name given here.
+        Dotted names reach into object claims (act.sub). The standard claims sub,
+        iss, aud, scope (or scp) and jti come from the AuthContext's typed fields;
+        exp, nbf and iat are not kept by jwt-auth and cannot be published. A claim
+        the token does not carry is omitted.
+      default: []
+      maxItems: 50
+      items:
+        type: string
+        minLength: 1
+        maxLength: 200
+    userIdClaim:
+      title: User ID claim
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: |
+        Claim whose value becomes the Moesif user_id. Defaults to sub. When the
+        claim is absent the AuthContext subject is used; with no AuthContext the
+        event has no user_id.
+      default: sub
+      maxLength: 200
+    companyIdClaim:
+      title: Company ID claim
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: Optional claim whose value becomes the Moesif company_id (an organisation id, for example).
+      maxLength: 200
+    vendorName:
+      title: Vendor name
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: |
+        Value for metadata.vendorName. When omitted it is inferred from the usage
+        block's shape (anthropic, openai-compatible, gemini, bedrock).
+      maxLength: 100
+
+systemParameters:
+  type: object
+  additionalProperties: false
+  properties:
+    application_id:
+      type: string
+      description: >
+        Moesif Collector Application ID. Empty disables publishing (the policy then
+        only logs a warning at startup).
+      default: ""
+      "wso2/defaultValue": "${config.policy_configurations.moesif_claims_analytics_v0.application_id}"
+    base_url:
+      type: string
+      description: Moesif Collector API base URL.
+      default: "https://api.moesif.net"
+      "wso2/defaultValue": "${config.policy_configurations.moesif_claims_analytics_v0.base_url}"
+    batch_size:
+      type: integer
+      description: Events per POST to /v1/events/batch.
+      default: 50
+      "wso2/defaultValue": "${config.policy_configurations.moesif_claims_analytics_v0.batch_size}"
+    flush_interval_seconds:
+      type: integer
+      description: Longest an event waits before its batch is sent.
+      default: 5
+      "wso2/defaultValue": "${config.policy_configurations.moesif_claims_analytics_v0.flush_interval_seconds}"
+    queue_size:
+      type: integer
+      description: Events held in memory while waiting to be sent; beyond it new events are dropped (and counted in the log).
+      default: 10000
+      "wso2/defaultValue": "${config.policy_configurations.moesif_claims_analytics_v0.queue_size}"
+    max_buffered_response_bytes:
+      type: integer
+      description: >
+        Largest non-streamed response body kept to read token usage from. Larger
+        bodies are still counted in responseSize but report no tokens. Streamed
+        (text/event-stream) responses are parsed line by line and never buffered whole.
+      default: 1048576
+      "wso2/defaultValue": "${config.policy_configurations.moesif_claims_analytics_v0.max_buffered_response_bytes}"
