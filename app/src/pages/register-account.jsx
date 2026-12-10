@@ -19,6 +19,23 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import PropTypes from "prop-types";
+import {
+  Box,
+  Button,
+  Chip,
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  IconButton,
+  Paper,
+  Stack,
+  Typography,
+} from "@mui/material";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
+import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
+import CloseIcon from "@mui/icons-material/Close";
+import QrCode2Icon from "@mui/icons-material/QrCode2";
 import SignUpForm from "../components/sign-up/sign-up-form";
 import BusinessSignUpForm from "../components/sign-up/business-sign-up-form";
 import EverydayBanking from "../assets/images/A_women_laying_on_a_soft_with_a_headset_and_holdin_028d291b-58ee-4de5-8c57-2a84033209ac-D3JAkeLQ.jpg";
@@ -27,6 +44,160 @@ import GatacaImage from "../assets/images/asgard_wallet_custom_qr.png";
 import { ACCOUNT_TYPES, ROUTES, SITE_SECTIONS, URL_QUERY_PARAMS } from "../constants/app-constants";
 import { isFeatureEnabled } from "../util/environment-util";
 import { FEATURE_MAP } from "../constants/feature-constants";
+import { CARD_SX } from "../theme/theme";
+
+/** What each kind of account offers, shown on the chooser card and beside the form. */
+const ACCOUNT_OFFERS = {
+  [ACCOUNT_TYPES.PERSONAL]: {
+    label: "Personal",
+    image: EverydayBanking,
+    imagePosition: "center 35%",
+    chooserTitle: "Personal banking",
+    chooserText: "Everyday banking for you: an account, the Live+ card and Saga, your AI banking assistant.",
+    action: "Open a personal account",
+    title: "Open your account",
+    intro: "Smart and safe banking, from your sofa or anywhere in the world.",
+    points: [
+      "Takes about two minutes",
+      "Saga answers questions about your spending, savings and branches",
+      "Passkeys and step-up verification keep transfers safe",
+    ],
+  },
+  [ACCOUNT_TYPES.BUSINESS]: {
+    label: "Business",
+    image: GoGlobal,
+    imagePosition: "center 25%",
+    chooserTitle: "Business banking",
+    chooserText: "Join your company's business account and manage its spending with your team.",
+    action: "Open a business account",
+    title: "Open your business account",
+    intro: "Future-focused insights and easier tools to help your business grow.",
+    points: [
+      "Join the business your bank already set up",
+      "Your business administrator assigns your role",
+      "Saga summarises the business's spending for you",
+    ],
+  },
+};
+
+const accountLink = (/** @type {string} */ type) =>
+  `${ROUTES.REGISTER_ACCOUNT}?${URL_QUERY_PARAMS.ACCOUNT_TYPE}=${type}`;
+
+/** @param {{ points: string[], light?: boolean }} props */
+const PointList = ({ points, light = false }) => (
+  <Stack component="ul" spacing={1.25} sx={{ listStyle: "none", p: 0, m: 0 }}>
+    {points.map((point) => (
+      <Box component="li" key={point} sx={{ display: "flex", gap: 1.25, alignItems: "flex-start" }}>
+        <CheckCircleOutlineIcon
+          fontSize="small"
+          sx={{ mt: "2px", color: light ? "primary.light" : "primary.main" }}
+        />
+        <Typography variant="body2" sx={{ color: light ? "rgba(255,255,255,.9)" : "text.secondary" }}>
+          {point}
+        </Typography>
+      </Box>
+    ))}
+  </Stack>
+);
+
+PointList.propTypes = {
+  points: PropTypes.arrayOf(PropTypes.string).isRequired,
+  light: PropTypes.bool,
+};
+
+/** The first step: pick a personal or a business account. */
+const AccountChooser = () => (
+  <>
+    <Box sx={{ textAlign: "center", maxWidth: 640, mx: "auto", mb: { xs: 4, md: 5 } }}>
+      <Typography variant="overline" sx={{ color: "primary.main", fontWeight: 700, letterSpacing: ".12em" }}>
+        Open an account
+      </Typography>
+      <Typography variant="h4" component="h1" sx={{ mt: 0.5, mb: 1.5 }}>
+        How would you like to bank with us?
+      </Typography>
+      <Typography sx={{ color: "text.secondary" }}>
+        Choose the account that fits. You can sign in with the same security either way.
+      </Typography>
+    </Box>
+    <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" }, gap: 3 }}>
+      {[ACCOUNT_TYPES.PERSONAL, ACCOUNT_TYPES.BUSINESS].map((type) => {
+        const offer = ACCOUNT_OFFERS[type];
+        return (
+          <Paper
+            key={type}
+            elevation={0}
+            sx={{
+              ...CARD_SX,
+              overflow: "hidden",
+              display: "flex",
+              flexDirection: "column",
+              transition: "transform .15s ease, box-shadow .15s ease",
+              "&:hover": { transform: "translateY(-2px)", boxShadow: "0 12px 32px rgba(31, 27, 22, .10)" },
+            }}
+          >
+            <Box
+              component="img"
+              src={offer.image}
+              alt=""
+              sx={{ width: "100%", height: 220, objectFit: "cover", objectPosition: offer.imagePosition }}
+            />
+            <Box sx={{ p: 3, display: "flex", flexDirection: "column", gap: 2, flex: 1 }}>
+              <Box>
+                <Typography variant="h5" component="h2" sx={{ mb: 0.75 }}>{offer.chooserTitle}</Typography>
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>{offer.chooserText}</Typography>
+              </Box>
+              <PointList points={offer.points} />
+              <Box sx={{ mt: "auto", pt: 1 }}>
+                <Button
+                  component={Link}
+                  to={accountLink(type)}
+                  variant="contained"
+                  endIcon={<ArrowForwardIcon />}
+                >
+                  {offer.action}
+                </Button>
+              </Box>
+            </Box>
+          </Paper>
+        );
+      })}
+    </Box>
+  </>
+);
+
+/**
+ * The scan-to-open alternative, when the Odin Wallet feature is on.
+ * @param {{ onOpen: () => void }} props
+ */
+const OdinWalletCard = ({ onOpen }) => (
+  <Paper elevation={0} sx={{ ...CARD_SX, p: 3, display: "flex", gap: 2, alignItems: "center", flexWrap: "wrap" }}>
+    <Box
+      sx={{
+        width: 48,
+        height: 48,
+        borderRadius: "12px",
+        display: "grid",
+        placeItems: "center",
+        bgcolor: "var(--boa-gold-soft)",
+        color: "primary.main",
+        flexShrink: 0,
+      }}
+    >
+      <QrCode2Icon />
+    </Box>
+    <Box sx={{ flex: 1, minWidth: 200 }}>
+      <Typography variant="h6" component="h2">Open instantly with Odin Wallet</Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+        Share your verified identity from your wallet and skip the form.
+      </Typography>
+    </Box>
+    <Button variant="outlined" onClick={onOpen}>Verify with Odin</Button>
+  </Paper>
+);
+
+OdinWalletCard.propTypes = {
+  onOpen: PropTypes.func.isRequired,
+};
 
 /**
  * @param {object} props
@@ -37,8 +208,10 @@ const RegisterAccountPage = ({ setSiteSection }) => {
   const [ searchParams ] = useSearchParams();
   const [ showModal, setShowModal ] = useState(false);
 
-  const accountType = searchParams.get(URL_QUERY_PARAMS.ACCOUNT_TYPE) || "";
-  const isOdinWalletEnabled = isFeatureEnabled(FEATURE_MAP.ODIN_WALLET);
+  const requested = searchParams.get(URL_QUERY_PARAMS.ACCOUNT_TYPE) || "";
+  const accountType = requested === ACCOUNT_TYPES.PERSONAL || requested === ACCOUNT_TYPES.BUSINESS ? requested : "";
+  const offer = accountType ? ACCOUNT_OFFERS[accountType] : null;
+  const showOdinWallet = isFeatureEnabled(FEATURE_MAP.ODIN_WALLET) && accountType === ACCOUNT_TYPES.PERSONAL;
 
   useEffect(() => {
     if (accountType === ACCOUNT_TYPES.BUSINESS) {
@@ -52,171 +225,98 @@ const RegisterAccountPage = ({ setSiteSection }) => {
     }
   }, [ accountType ]);
 
-  useEffect(() => {
-    if (showModal) {
-      document.body.classList.add("modal-open");
-    } else {
-      document.body.classList.remove("modal-open");
-    }
-
-    // Cleanup when component unmounts
-    return () => {
-      document.body.classList.remove("modal-open");
-    };
-  }, [ showModal ]);
-
   return (
-    <>
-      <section className="about_section layout_padding">
-        <div className="container">
+    <Box sx={{ bgcolor: "background.default", color: "text.primary", minHeight: "70vh" }}>
+      <Box sx={{ maxWidth: 1180, mx: "auto", px: { xs: 2, md: 4 }, py: { xs: 4, md: 6 } }}>
+        { !offer ? (
+          <AccountChooser />
+        ) : (
+          <>
+            <Button
+              component={Link}
+              to={ROUTES.REGISTER_ACCOUNT}
+              startIcon={<ArrowBackIcon />}
+              sx={{ mb: 2, ml: -1, color: "text.secondary" }}
+            >
+              All account types
+            </Button>
+            <Box
+              sx={{
+                display: "grid",
+                gridTemplateColumns: { xs: "1fr", md: "5fr 7fr" },
+                gap: 3,
+                alignItems: "start",
+              }}
+            >
+              <Paper
+                elevation={0}
+                sx={{
+                  ...CARD_SX,
+                  position: { md: "sticky" },
+                  top: { md: 24 },
+                  overflow: "hidden",
+                  minHeight: { xs: 320, md: 560 },
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "flex-end",
+                  color: "#fff",
+                  backgroundImage: `linear-gradient(180deg, rgba(20,19,15,0) 20%, rgba(20,19,15,.88) 75%), url(${offer.image})`,
+                  backgroundSize: "cover",
+                  backgroundPosition: offer.imagePosition,
+                }}
+              >
+                <Box sx={{ p: { xs: 3, md: 4 } }}>
+                  <Chip
+                    label={offer.label}
+                    size="small"
+                    sx={{ mb: 1.5, bgcolor: "primary.main", color: "primary.contrastText" }}
+                  />
+                  <Typography variant="h4" component="h1" sx={{ color: "#fff", mb: 1 }}>
+                    {offer.title}
+                  </Typography>
+                  <Typography sx={{ color: "rgba(255,255,255,.85)", mb: 2.5 }}>
+                    {offer.intro}
+                  </Typography>
+                  <PointList points={offer.points} light />
+                </Box>
+              </Paper>
 
-          { (accountType !== "") ?
-            (
-              <>
-                { (accountType === ACCOUNT_TYPES.BUSINESS) ?
-                  (
-                    <>
-                      <div className="heading_container">
-                        <h2>Open your business account</h2>
-                      </div>
-                      <div className="register-page-banner">
-                        <img src={ GoGlobal } alt="" style={ { width: "100%", marginTop: "-120px" } } />
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="heading_container">
-                        <h2>Open your account</h2>
-                      </div>
-                      <div className="register-page-banner">
-                        <img src={ EverydayBanking } alt="" style={ { width: "100%", marginTop: "-95px" } } />
-                      </div>
-                    </>
-                  )
+              <Stack spacing={3}>
+                { accountType === ACCOUNT_TYPES.PERSONAL
+                  ? <SignUpForm accountType={ accountType } />
+                  : <BusinessSignUpForm accountType={ accountType } />
                 }
-                <div className="row">
-                  <div className="col-md-8 px-0">
-                    <div className="contact_section">
-                      <div className="container">
-                        <div className="row">
-                          <div className="col-md-7">
-                            { (accountType === ACCOUNT_TYPES.PERSONAL) ?
-                              (<SignUpForm accountType={ accountType } />)
-                              :(
-                              <BusinessSignUpForm accountType={ accountType }/>
-                              )
-                            }
-                          </div>
-                          { (isOdinWalletEnabled && accountType === ACCOUNT_TYPES.PERSONAL) &&
-                            <div className="col-md-2 mx-auto" style={ { textAlign: "center" } }>
-                              <h4>OR</h4>
-                            </div>
-                          }
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  { (isOdinWalletEnabled && accountType === ACCOUNT_TYPES.PERSONAL) && (
-                    <div className="col-md-4 px-0">
-                      <div className="detail-box" style={ { marginTop: "200px" } }>
-                        <div className="heading_container ">
-                          <h2>Open instantly</h2>
-                        </div>
+                { showOdinWallet && <OdinWalletCard onOpen={ () => setShowModal(true) } /> }
+              </Stack>
+            </Box>
+          </>
+        )}
+      </Box>
 
-                        <button type="button" className="btn btn-primary verify-button" onClick={ () => setShowModal(true) }>
-                          <span className="icon">
-                            <i className="fa fa-id-badge"></i>
-                          </span>
-                          <span className="text">
-                            <h4>Verify your Self</h4>
-                            with Odin
-                          </span>
-                        </button>
-
-                        <p>
-                          You can use your Odin Wallet to open an account instantly.
-                        </p>
-                      </div>
-                    </div>
-                  ) }
-                </div>
-              </>
-            ) : (
-              <div className="row">
-                <div className="col-md-6">
-                  <div className="box ">
-                    <div className="img-box">
-                      <img src={ EverydayBanking } alt="" style={ { width: "100%" } } />
-                    </div>
-                    <div className="detail-box">
-                      <h5>
-                        Personal Banking
-                      </h5>
-                      <p>
-                        Step into a world of endless opportunity when shopping and banking online.
-                        We&apos;re here to help you with smart and safe banking.
-                      </p>
-                      <Link to={ `${ROUTES.REGISTER_ACCOUNT}?${URL_QUERY_PARAMS.ACCOUNT_TYPE}=${ACCOUNT_TYPES.PERSONAL}` }>
-                        Personal Account
-                      </Link>
-                    </div>
-                  </div>
-                </div>
-                <div className="col-md-6">
-                  <div className="box ">
-                    <div className="img-box">
-                      <img src={ GoGlobal } alt="" style={ { width: "100%" } } />
-                    </div>
-                    <div className="detail-box">
-                      <h5>
-                        Business Banking
-                      </h5>
-                      <p>
-                        We&apos;re supporting smarter business by building future focused insights,
-                        and easier to use products and services that facilitate new ways to grow
-                      </p>
-                      <Link to={ `${ROUTES.REGISTER_ACCOUNT}?${URL_QUERY_PARAMS.ACCOUNT_TYPE}=${ACCOUNT_TYPES.BUSINESS}` }>
-                        Business Account
-                      </Link>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )
-          }
-        </div>
-      </section>
-
-      <div id="exampleModalLive" className="modal fade show" tabIndex={-1} role="dialog" aria-labelledby="exampleModalLiveLabel" style={{ display: showModal ? "block" : "none", zIndex: showModal ? "100000" : "-1" }}>
-        <div className="modal" tabIndex={-1} role="dialog" style={{ display: showModal ? "block" : "none" }}>
-          <div className="modal-dialog" role="document">
-            <div className="modal-content">
-              <div className="modal-header">
-                <button type="button" className="close" data-dismiss="modal" aria-label="Close" onClick={ () => setShowModal(false) }>
-                  <span aria-hidden="true">&times;</span>
-                </button>
-              </div>
-              <div className="modal-body">
-                <p><img src={ GatacaImage } style={ { maxWidth: "100%" }} /></p>
-                <p style={ { padding: "0 25px" } }>
-                  Please scan the QR code with your Odin Wallet for us to verify your identity.
-                </p>
-              </div>
-              {/* <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" data-dismiss="modal" onClick={ () => setShowModal(false) }>Close</button>
-              </div> */}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className={ `modal-backdrop fade ${showModal ? "show" : ""} `}  style={{ zIndex: showModal ? "1" : "-1" }}></div>
-    </>
+      <Dialog open={ showModal } onClose={ () => setShowModal(false) } maxWidth="xs" fullWidth>
+        <DialogTitle sx={{ pr: 6 }}>
+          Verify with Odin Wallet
+          <IconButton
+            aria-label="Close"
+            onClick={ () => setShowModal(false) }
+            sx={{ position: "absolute", right: 12, top: 12 }}
+          >
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent>
+          <Box component="img" src={ GatacaImage } alt="Odin Wallet QR code" sx={{ width: "100%", display: "block" }} />
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 2 }}>
+            Scan the QR code with your Odin Wallet so we can verify your identity.
+          </Typography>
+        </DialogContent>
+      </Dialog>
+    </Box>
   );
 }
 
 RegisterAccountPage.propTypes = {
-  setSiteSection: PropTypes.object.isRequired,
+  setSiteSection: PropTypes.func.isRequired,
 };
 
 export default RegisterAccountPage;

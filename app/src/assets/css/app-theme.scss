@@ -198,3 +198,22 @@
     color: var(--boa-text);
   }
 }
+
+// Password rules under the signup form (public pages, so not scoped to .app-shell).
+.signup-password-policy ul.password-policy-indicator {
+  margin: 0;
+  font-size: 13px;
+
+  li[class*="password-policy-description"] {
+    color: var(--boa-muted);
+    line-height: 1.8;
+
+    i {
+      width: 14px;
+      margin-right: 8px;
+    }
+
+    &.success { color: var(--boa-ok) !important; }
+    &.error { color: var(--boa-danger) !important; }
+  }
+}

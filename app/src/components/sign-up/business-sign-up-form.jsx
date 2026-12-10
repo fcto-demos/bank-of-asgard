@@ -20,8 +20,10 @@ import PropTypes from "prop-types";
 import { useEffect, useState } from "react";
 import axios from "axios";
 import { useSnackbar } from "notistack";
+import { Box, CircularProgress, Paper } from "@mui/material";
 import SignUpForm from "./sign-up-form";
 import { environmentConfig } from "../../util/environment-util";
+import { CARD_SX } from "../../theme/theme";
 
 /**
  * Registration for an existing business: the bank creates the businesses, and the customer
@@ -44,7 +46,11 @@ const BusinessSignUpForm = ({ accountType } )  => {
   }, []);
 
   if (businesses === null) {
-    return null;
+    return (
+      <Paper elevation={0} sx={{ ...CARD_SX, p: 6 }}>
+        <Box sx={{ display: "grid", placeItems: "center" }}><CircularProgress /></Box>
+      </Paper>
+    );
   }
 
   return (
@@ -58,6 +64,7 @@ const BusinessSignUpForm = ({ accountType } )  => {
               type: "select",
               options: businesses,
               required: true,
+              helperText: "You join it as a member. Your business administrator can change your role.",
             },
         ]}
         endpoint="business-signup"
