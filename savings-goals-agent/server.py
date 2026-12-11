@@ -30,7 +30,7 @@ from opentelemetry.semconv._incubating.attributes.gen_ai_attributes import (
     GenAiOperationNameValues,
 )
 from opentelemetry.semconv.attributes.error_attributes import ERROR_TYPE
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import Link, SpanKind
 from traceloop.sdk.tracing import set_conversation_id
 from pydantic import BaseModel, PrivateAttr
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -75,6 +75,12 @@ if SKIP_TOKEN_VALIDATION:
         "SKIP_TOKEN_VALIDATION=true: bearer JWTs are NOT signature/audience-checked here — "
         "relying on the upstream gateway having validated them"
     )
+
+# Agent Manager lists a trace under an agent only when that agent sent its root span, so by
+# default this agent's spans start their own trace, linked to the caller's span, instead of
+# joining the caller's trace. true = join it (one end-to-end trace, e.g. in Jaeger; the
+# agent then shows no traces of its own in Agent Manager). See _invoke_agent_span.
+JOIN_CALLER_TRACE = os.environ.get("JOIN_CALLER_TRACE", "false").lower() == "true"
 
 # Base URL the A2A Agent Card advertises (its supportedInterfaces). Callers that fetch the
 # card send their messages there, so set it to the URL they reach this agent on directly.
@@ -283,12 +289,12 @@ def _verify_token(token: str) -> None:
 
 @contextmanager
 def _caller_trace_context(request: Request) -> Iterator[None]:
-    """Join the caller's trace and conversation for the rest of this request.
+    """Make the caller's span and conversation current for the rest of this request.
 
-    The Coordinator sends W3C `traceparent` (so this agent's spans nest under its
-    `invoke_agent Savings Agent` span) and `baggage` carrying gen_ai.conversation.id,
-    which Traceloop then stamps on every span here. Both are optional: without them the
-    request simply starts its own trace."""
+    The Coordinator sends W3C `traceparent` (its `invoke_agent Savings Agent` span, which
+    _invoke_agent_span links to, or nests under with JOIN_CALLER_TRACE) and `baggage`
+    carrying gen_ai.conversation.id, which Traceloop then stamps on every span here. Both
+    are optional: without them the request simply starts its own trace."""
     context = propagate.extract(request.headers)
     tokens: list = [attach(context)]  # set_conversation_id's token is typed as object
     conversation_id = baggage.get_baggage(GEN_AI_CONVERSATION_ID, context)
@@ -608,27 +614,44 @@ _AGENT_NAME = "Savings Agent"
 _AGENT_PROVIDER = "bank_of_asgard"
 
 
-async def _suggest_goal(req: SuggestGoalRequest) -> dict:
-    """One `invoke_agent Savings Agent` SERVER span per request, with the LLM spans under it.
+@contextmanager
+def _invoke_agent_span() -> Iterator[None]:
+    """One `invoke_agent Savings Agent` SERVER span per request; the LLM spans nest under it.
 
-    It is this agent's own root in Agent Manager: without it, the agent exports only LLM
-    spans whose parent (the Coordinator's CLIENT span) lives in another agent's trace data,
-    and Agent Manager lists no trace for this agent. a2a-sdk's spans used to fill that role
-    by accident, until they were turned off (a2a_server.py)."""
+    Agent Manager lists a trace under an agent only when that agent sent the trace's root
+    span. So by default a call that carries the Coordinator's `traceparent` does not join
+    its trace: this span starts a new trace and links to the caller's span instead. The
+    `gen_ai.conversation.id` baggage still ties the two together (_caller_trace_context).
+    JOIN_CALLER_TRACE=true nests this span under the caller's instead, for one end-to-end
+    trace in a backend that shows those, such as Jaeger."""
+    caller = trace.get_current_span().get_span_context()
+    context = None
+    links = None
+    if caller.is_valid and caller.is_remote and not JOIN_CALLER_TRACE:
+        # INVALID_SPAN as the parent makes this a root; the current context's baggage stays.
+        context = trace.set_span_in_context(trace.INVALID_SPAN)
+        links = [Link(caller)]
     with _tracer.start_as_current_span(
         f"{GenAiOperationNameValues.INVOKE_AGENT.value} {_AGENT_NAME}",
+        context=context,
         kind=SpanKind.SERVER,
         attributes={
             GEN_AI_OPERATION_NAME: GenAiOperationNameValues.INVOKE_AGENT.value,
             GEN_AI_PROVIDER_NAME: _AGENT_PROVIDER,
             GEN_AI_AGENT_NAME: _AGENT_NAME,
         },
+        links=links,
     ) as span:
         try:
-            return await _suggest_goal_traced(req)
+            yield
         except Exception as e:
             span.set_attribute(ERROR_TYPE, type(e).__qualname__)
             raise
+
+
+async def _suggest_goal(req: SuggestGoalRequest) -> dict:
+    with _invoke_agent_span():
+        return await _suggest_goal_traced(req)
 
 
 async def _suggest_goal_traced(req: SuggestGoalRequest) -> dict:
