@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface-1: #ffffff;
+  --text-primary: #191919; --text-secondary: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --ring: rgba(11,11,11,0.10); --wash: rgba(11,11,11,0.04);
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --ink-1: #ffffff; --ink-2: #ffffff; --ink-3: #ffffff; --ink-4: #0b0b0b;
+  --track: #cce3fd; --critical: #dc3c3d; --banner: #fff4d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.05);
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --ink-4: #ffffff; --track: #0f4a96; --banner: #3a2f10;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919;
+  --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.05);
+  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+  --ink-4: #ffffff; --track: #0f4a96; --banner: #3a2f10;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px;
+  background: var(--page); color: var(--text-primary); min-height: 100vh; padding: 24px;
+}
+.wrap { max-width: 1240px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
+h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
+.sub { color: var(--text-secondary); margin: 0; font-size: 13px; }
+button, select {
+  font: inherit; color: var(--text-primary); background: var(--surface-1);
+  border: 1px solid var(--ring); border-radius: 8px; padding: 6px 10px;
+}
+button { cursor: pointer; }
+.banner { background: var(--banner); border-radius: 8px; padding: 8px 12px; font-weight: 600; }
+.filters { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+.filters label { display: flex; gap: 8px; align-items: center; color: var(--text-secondary); }
+.filters select { min-width: 150px; }
+.card { background: var(--surface-1); border-radius: 12px; box-shadow: 0 0 0 1px var(--ring); padding: 16px; transition: opacity .2s; }
+.kpis { display: grid; grid-template-columns: minmax(220px, 1fr) 3fr; gap: 16px; }
+.hero .value { font-size: 48px; font-weight: 600; line-height: 1.1; margin-top: 6px; }
+.label { color: var(--text-secondary); font-size: 13px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
+.tile .value { font-size: 24px; font-weight: 600; margin-top: 4px; }
+.tile .note { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 860px) { .grid2, .kpis { grid-template-columns: 1fr; } }
+.chart { margin-top: 12px; position: relative; }
+.chart svg { display: block; overflow: visible; }
+.chart text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.hit { fill: transparent; cursor: default; outline: none; }
+.hit:hover, .hit:focus-visible { fill: var(--wash); }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; color: var(--text-secondary); font-size: 13px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.segbar { display: flex; gap: 2px; height: 28px; margin-top: 12px; }
+.segbar div { border-radius: 4px; min-width: 0; display: flex; align-items: center; padding-left: 8px;
+  font-size: 12px; font-weight: 600; white-space: nowrap; outline: none; }
+.segbar div:focus-visible { box-shadow: 0 0 0 2px var(--text-primary); }
+details { margin-top: 10px; }
+summary { color: var(--text-secondary); cursor: pointer; font-size: 13px; }
+.tbl-wrap { overflow-x: auto; margin-top: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--text-secondary); font-weight: 500; }
+th button { border: 0; background: none; padding: 0; color: inherit; font-weight: inherit; }
+th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.dim { color: var(--text-secondary); }
+.meter { display: inline-block; width: 64px; height: 8px; border-radius: 4px; background: var(--track); vertical-align: middle; margin-right: 6px; overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--series-1); border-radius: 4px; }
+.err { white-space: nowrap; }
+.err::before { content: "▲ "; color: var(--critical); font-size: 10px; }
+.empty { color: var(--text-secondary); padding: 24px 0; text-align: center; }
+.tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface-1); color: var(--text-primary);
+  box-shadow: 0 0 0 1px var(--ring), 0 4px 16px rgba(0,0,0,.12); border-radius: 8px; padding: 8px 10px; font-size: 12px; min-width: 140px; }
+.tip .h { color: var(--text-secondary); margin-bottom: 4px; }
+.tip .r { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.tip .k { width: 12px; height: 0; border-top: 2px solid; border-radius: 1px; }
+.tip b { font-variant-numeric: tabular-nums; }
+.tip .n { color: var(--text-secondary); }
+footer { color: var(--text-secondary); font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<div class="wrap">
+  <header>
+    <div>
+      <h1 id="title"></h1>
+      <p class="sub" id="subtitle"></p>
+    </div>
+    <button id="theme" type="button" aria-label="Switch light or dark theme">Theme</button>
+  </header>
+  <div class="banner" id="sample-banner" hidden>Sample data: generated with --sample, not read from Moesif.</div>
+
+  <div class="filters" role="group" aria-label="Filters">
+    <label>Agent <select id="f-agent"></select></label>
+    <label>Period <select id="f-range">
+      <option value="24h">Last 24 hours</option>
+      <option value="7d">Last 7 days</option>
+      <option value="30d">Last 30 days</option>
+      <option value="all" selected>Whole export</option>
+    </select></label>
+    <label>Traffic <select id="f-kind">
+      <option value="all">All calls</option>
+      <option value="llm">LLM calls</option>
+      <option value="tool">Tool and API calls</option>
+    </select></label>
+  </div>
+
+  <section class="kpis">
+    <div class="card hero">
+      <div class="label">LLM cost (USD)</div>
+      <div class="value" id="k-cost"></div>
+      <div class="sub" id="k-cost-note"></div>
+    </div>
+    <div class="tiles" id="tiles"></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card" data-chart>
+      <h2>Calls</h2><p class="sub" id="calls-sub"></p>
+      <div class="chart" id="c-calls"></div>
+      <details><summary>Show as table</summary><div id="t-calls"></div></details>
+    </div>
+    <div class="card" data-chart>
+      <h2>LLM cost (USD)</h2><p class="sub" id="cost-sub"></p>
+      <div class="chart" id="c-cost"></div>
+      <details><summary>Show as table</summary><div id="t-cost"></div></details>
+    </div>
+  </section>
+
+  <section class="card" data-chart>
+    <h2>Tokens by type</h2>
+    <p class="sub">Input is every input token the model processed. Cache read and cache write are the parts of it served from or written to the prompt cache; the rest is uncached input.</p>
+    <div class="legend" id="tok-legend"></div>
+    <div class="chart" id="c-tokens"></div>
+    <div class="label" style="margin-top:16px">Token mix for the period</div>
+    <div class="segbar" id="tok-mix" role="img"></div>
+    <details><summary>Show as table</summary><div id="t-tokens"></div></details>
+  </section>
+
+  <section class="card">
+    <h2>Who consumed what</h2>
+    <p class="sub" id="users-sub"></p>
+    <div id="t-users"></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card"><h2>Models</h2><p class="sub">LLM calls in the selection.</p><div id="t-models"></div></div>
+    <div class="card"><h2>APIs called</h2><p class="sub">Every gateway API the agent called: the LLM proxy and its tools.</p><div id="t-apis"></div></div>
+  </section>
+
+  <section class="card" id="agents-card">
+    <h2>Agents</h2><p class="sub">Pick one in the Agent filter to see it alone.</p>
+    <div id="t-agents"></div>
+  </section>
+
+  <section class="card">
+    <h2>Latest calls</h2><p class="sub">The 50 most recent calls in the selection.</p>
+    <div id="t-recent"></div>
+  </section>
+
+  <footer id="footer"></footer>
+</div>
+<div class="tip" id="tip" role="tooltip" hidden></div>
+</div>
+
+<script type="application/json" id="boa-data">__DATA__</script>
+<script>
+"use strict";
+const DATA = JSON.parse(document.getElementById("boa-data").textContent);
+const EVENTS = DATA.events;
+const NO_USER = DATA.noUser;
+const TOKEN_TYPES = [
+  { key: "iu", name: "Uncached input" },
+  { key: "cr", name: "Cache read" },
+  { key: "cw", name: "Cache write" },
+  { key: "o",  name: "Output" },
+];
+const state = { agent: "__all", range: "all", kind: "all" };
+
+// ── formatting ──────────────────────────────────────────────────────────────
+const nf = new Intl.NumberFormat("en-US");
+const cf = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const fmtInt = (n) => nf.format(Math.round(n));
+const fmtCompact = (n) => (Math.abs(n) < 10000 ? fmtInt(n) : cf.format(n));
+function fmtUsd(v) {
+  if (v == null) return "–";
+  if (v === 0) return "$0";
+  if (Math.abs(v) < 0.01) return "$" + v.toFixed(4);
+  if (Math.abs(v) < 1000) return "$" + v.toFixed(2);
+  return "$" + nf.format(Math.round(v));
+}
+// Axis ticks: enough decimals for the tick step, so neighbouring ticks never print the same.
+function usdTick(v, step) {
+  if (v === 0) return "$0";
+  const mag = Math.floor(Math.log10(step)), frac = (step / Math.pow(10, mag)) % 1 ? 1 : 0;
+  return "$" + v.toFixed(Math.min(6, Math.max(2, -mag + frac)));
+}
+const fmtPct = (v) => (v == null || !isFinite(v) ? "–" : (v * 100).toFixed(v < 0.1 ? 1 : 0) + "%");
+const fmtMs = (v) => (v == null ? "–" : v < 1000 ? Math.round(v) + " ms" : (v / 1000).toFixed(1) + " s");
+const fmtTime = (t) => new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+function el(tag, attrs, text) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
+  if (text != null) node.textContent = text;
+  return node;
+}
+const SVGNS = "http://www.w3.org/2000/svg";
+function sv(tag, attrs) {
+  const node = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
+  return node;
+}
+
+// ── selection ───────────────────────────────────────────────────────────────
+const windowEnd = Date.parse(DATA.to) || (EVENTS.length ? EVENTS[EVENTS.length - 1].t : Date.now());
+const windowStart = Date.parse(DATA.from) || (EVENTS.length ? EVENTS[0].t : windowEnd - 7 * 864e5);
+function rangeStart() {
+  const back = { "24h": 864e5, "7d": 7 * 864e5, "30d": 30 * 864e5 }[state.range];
+  return back ? Math.max(windowEnd - back, windowStart) : windowStart;
+}
+function selected() {
+  const start = rangeStart();
+  return EVENTS.filter((e) =>
+    (state.agent === "__all" || e.a === state.agent) &&
+    e.t >= start && e.t <= windowEnd &&
+    (state.kind === "all" || (state.kind === "llm" ? e.k : !e.k)));
+}
+const isErr = (e) => e.st >= 400 || e.st === 0;
+const tokTotal = (e) => e.iu + e.cr + e.cw + e.o;
+
+function summarize(rows) {
+  const s = { calls: rows.length, llm: 0, cost: 0, costed: 0, iu: 0, cr: 0, cw: 0, o: 0, errors: 0,
+              users: new Set(), last: 0, durs: [] };
+  for (const e of rows) {
+    if (e.k) s.llm++;
+    if (e.cost != null) { s.cost += e.cost; s.costed++; }
+    s.iu += e.iu; s.cr += e.cr; s.cw += e.cw; s.o += e.o;
+    if (isErr(e)) s.errors++;
+    if (e.u !== NO_USER) s.users.add(e.u);
+    if (e.t > s.last) s.last = e.t;
+    if (e.d != null) s.durs.push(e.d);
+  }
+  s.tokens = s.iu + s.cr + s.cw + s.o;
+  s.input = s.iu + s.cr + s.cw;
+  return s;
+}
+function percentile(values, p) {
+  if (!values.length) return null;
+  const v = [...values].sort((a, b) => a - b);
+  return v[Math.min(v.length - 1, Math.floor(p * v.length))];
+}
+function groupBy(rows, keyFn) {
+  const m = new Map();
+  for (const e of rows) {
+    const k = keyFn(e);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(e);
+  }
+  return m;
+}
+
+// ── time buckets ────────────────────────────────────────────────────────────
+function buckets(rows) {
+  const start = rangeStart(), span = windowEnd - start;
+  const hourly = span <= 2 * 864e5;
+  const step = hourly ? 36e5 : 864e5;
+  const first = new Date(start);
+  if (hourly) first.setMinutes(0, 0, 0); else first.setHours(0, 0, 0, 0);
+  const list = [];
+  for (let t = first.getTime(); t <= windowEnd; t += step) list.push({ t, rows: [] });
+  for (const e of rows) {
+    const i = Math.min(list.length - 1, Math.max(0, Math.floor((e.t - first.getTime()) / step)));
+    if (list[i]) list[i].rows.push(e);
+  }
+  const label = (t) => hourly
+    ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit" })
+    : new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return { list, hourly, label };
+}
+
+// ── tooltip ─────────────────────────────────────────────────────────────────
+const tip = document.getElementById("tip");
+function showTip(evt, heading, rows) {
+  tip.textContent = "";
+  tip.appendChild(el("div", { class: "h" }, heading));
+  for (const r of rows) {
+    const line = el("div", { class: "r" });
+    if (r.color) { const k = el("span", { class: "k" }); k.style.borderColor = r.color; line.appendChild(k); }
+    line.appendChild(el("b", {}, r.value));
+    line.appendChild(el("span", { class: "n" }, r.name));
+    tip.appendChild(line);
+  }
+  tip.hidden = false;
+  let x, y;
+  if (evt.clientX != null && evt.type !== "focus") { x = evt.clientX; y = evt.clientY; }
+  else { const b = evt.target.getBoundingClientRect(); x = b.left + b.width / 2; y = b.top; }
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.min(window.innerWidth - w - 8, Math.max(8, x + 12)) + "px";
+  tip.style.top = Math.max(8, y - h - 12) + "px";
+}
+const hideTip = () => { tip.hidden = true; };
+function bindTip(node, heading, rowsFn) {
+  const show = (evt) => showTip(evt, heading, rowsFn());
+  node.addEventListener("pointermove", show);
+  node.addEventListener("focus", show);
+  node.addEventListener("pointerleave", hideTip);
+  node.addEventListener("blur", hideTip);
+}
+
+// ── column chart (stacked when given several series) ────────────────────────
+function niceTicks(max, count) {
+  if (!(max > 0)) return [0, 1];
+  const raw = max / count, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+  const ticks = [];
+  for (let v = 0; v <= Math.ceil(max / step) * step + step / 2; v += step) ticks.push(+v.toPrecision(12));
+  return ticks;
+}
+function topRounded(x, y, w, h, r) {
+  r = Math.min(r, h, w / 2);
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+function columnChart(host, bk, series, fmtVal, fmtTick) {
+  host.textContent = "";
+  const W = Math.max(280, host.clientWidth), H = 220, m = { t: 10, r: 8, b: 26, l: 52 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const totals = bk.list.map((_, b) => series.reduce((s, sr) => s + sr.values[b], 0));
+  const ticks = niceTicks(Math.max(0, ...totals), 4), top = ticks[ticks.length - 1];
+  const svg = sv("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` });
+  const step = ticks[1] - ticks[0];
+  for (const v of ticks) {
+    const y = m.t + ph - (v / top) * ph;
+    if (v > 0) svg.appendChild(sv("line", { x1: m.l, x2: W - m.r, y1: y, y2: y, stroke: "var(--grid)", "stroke-width": 1 }));
+    const tx = sv("text", { x: m.l - 8, y: y + 4, "text-anchor": "end" }); tx.textContent = fmtTick(v, step); svg.appendChild(tx);
+  }
+  const band = pw / Math.max(1, bk.list.length);
+  const bw = Math.max(1, Math.min(24, band * 0.7));
+  bk.list.forEach((b, i) => {
+    const x = m.l + i * band + (band - bw) / 2;
+    const live = series.filter((s) => s.values[i] > 0);
+    let base = m.t + ph;
+    live.forEach((s, j) => {
+      const full = (s.values[i] / top) * ph, gap = j > 0 ? 2 : 0, h = full - gap;
+      if (h > 0.5) {
+        const y = base - gap - h;
+        const shape = j === live.length - 1
+          ? sv("path", { d: topRounded(x, y, bw, h, 4) })
+          : sv("rect", { x, y, width: bw, height: h });
+        shape.setAttribute("fill", s.color);
+        svg.appendChild(shape);
+      }
+      base -= full;
+    });
+    const hit = sv("rect", { class: "hit", x: m.l + i * band, y: m.t, width: band, height: ph, tabindex: 0,
+      "aria-label": `${bk.label(b.t)}: ${series.map((s) => s.name + " " + fmtVal(s.values[i])).join(", ")}` });
+    bindTip(hit, bk.label(b.t), () => {
+      const rows = series.map((s) => ({ color: s.color, value: fmtVal(s.values[i]), name: s.name })).reverse();
+      if (series.length > 1) rows.push({ value: fmtVal(totals[i]), name: "Total" });
+      return rows;
+    });
+    svg.appendChild(hit);
+  });
+  svg.appendChild(sv("line", { x1: m.l, x2: W - m.r, y1: m.t + ph, y2: m.t + ph, stroke: "var(--axis)", "stroke-width": 1 }));
+  const every = Math.max(1, Math.ceil(bk.list.length / Math.max(2, Math.floor(pw / 90))));
+  bk.list.forEach((b, i) => {
+    if (i % every) return;
+    const tx = sv("text", { x: m.l + i * band + band / 2, y: H - 6, "text-anchor": "middle" });
+    tx.textContent = bk.label(b.t); svg.appendChild(tx);
+  });
+  if (!totals.some((v) => v > 0)) {
+    const tx = sv("text", { x: m.l + pw / 2, y: m.t + ph / 2, "text-anchor": "middle" });
+    tx.textContent = "No data in this selection"; svg.appendChild(tx);
+  }
+  host.appendChild(svg);
+}
+
+// ── tables ──────────────────────────────────────────────────────────────────
+function table(host, columns, rows, sortKey, empty) {
+  host.textContent = "";
+  if (!rows.length) { host.appendChild(el("div", { class: "empty" }, empty || "Nothing in this selection")); return; }
+  let key = sortKey, desc = true;
+  const wrap = el("div", { class: "tbl-wrap" }), tbl = el("table"), thead = el("thead"), tbody = el("tbody");
+  const hr = el("tr");
+  for (const c of columns) {
+    const th = el("th", { class: c.num ? "num" : "", scope: "col" });
+    if (c.sort !== false) {
+      const btn = el("button", { type: "button" }, c.label);
+      btn.addEventListener("click", () => { desc = key === c.key ? !desc : true; key = c.key; fill(); });
+      th.appendChild(btn);
+    } else th.textContent = c.label;
+    hr.appendChild(th);
+  }
+  thead.appendChild(hr);
+  function fill() {
+    const sorted = [...rows].sort((a, b) => {
+      const x = a[key], y = b[key];
+      const cmp = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+      return desc ? -cmp : cmp;
+    });
+    tbody.textContent = "";
+    for (const r of sorted) {
+      const tr = el("tr");
+      for (const c of columns) {
+        const td = el("td", { class: (c.num ? "num " : "") + (c.dim ? "dim" : "") });
+        if (c.render) c.render(td, r); else td.textContent = c.fmt ? c.fmt(r[c.key], r) : r[c.key];
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+  fill();
+  tbl.append(thead, tbody); wrap.appendChild(tbl); host.appendChild(wrap);
+}
+const tokenColumns = [
+  { key: "iu", label: "Uncached input", num: true, fmt: fmtCompact },
+  { key: "cr", label: "Cache read", num: true, fmt: fmtCompact },
+  { key: "cw", label: "Cache write", num: true, fmt: fmtCompact },
+  { key: "o", label: "Output", num: true, fmt: fmtCompact },
+  { key: "tokens", label: "Total tokens", num: true, fmt: fmtCompact },
+];
+function rollup(name, rows, extra) {
+  const s = summarize(rows);
+  return Object.assign({ name, calls: s.calls, llm: s.llm, iu: s.iu, cr: s.cr, cw: s.cw, o: s.o, tokens: s.tokens,
+    cost: s.cost, errors: s.errors, users: s.users.size, last: s.last,
+    p95: percentile(s.durs, 0.95) }, extra || {});
+}
+
+// ── render ──────────────────────────────────────────────────────────────────
+const color = (i) => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(`--series-${i}`).trim();
+
+function renderAll() {
+  const rows = selected();
+  const s = summarize(rows);
+  const llmRows = rows.filter((e) => e.k);
+  const scope = state.agent === "__all" ? "All agents" : state.agent;
+
+  document.querySelectorAll(".card").forEach((c) => (c.style.opacity = 1));
+  document.getElementById("k-cost").textContent = fmtUsd(s.cost);
+  document.getElementById("k-cost-note").textContent =
+    `${scope} · ${s.costed ? fmtUsd(s.costed ? s.cost / s.costed : 0) + " per priced call" : "no priced calls"}`;
+
+  const tiles = [
+    ["Agent calls", fmtCompact(s.calls), "every gateway call"],
+    ["LLM calls", fmtCompact(s.llm), s.calls ? fmtPct(s.llm / s.calls) + " of calls" : ""],
+    ["Total tokens", fmtCompact(s.tokens), fmtCompact(s.o) + " output"],
+    ["Cache hit rate", fmtPct(s.input ? s.cr / s.input : null), "input read from cache"],
+    ["End users", fmtInt(s.users.size), "seen on tool and API calls"],
+    ["Errors", fmtInt(s.errors), s.calls ? fmtPct(s.errors / s.calls) + " of calls" : ""],
+    ["p95 latency", fmtMs(percentile(s.durs, 0.95)), "median " + fmtMs(percentile(s.durs, 0.5))],
+  ];
+  const tileHost = document.getElementById("tiles");
+  tileHost.textContent = "";
+  for (const [label, value, note] of tiles) {
+    const t = el("div", { class: "card tile" });
+    t.append(el("div", { class: "label" }, label), el("div", { class: "value" }, value), el("div", { class: "note" }, note));
+    tileHost.appendChild(t);
+  }
+
+  // time series
+  const bk = buckets(rows);
+  const per = bk.hourly ? "per hour" : "per day";
+  document.getElementById("calls-sub").textContent = `${scope}, ${per}. LLM calls and tool or API calls.`;
+  document.getElementById("cost-sub").textContent = `${scope}, ${per}, from the gateway's llm-cost policy.`;
+  const callSeries = [
+    { name: "LLM calls", color: color(1), values: bk.list.map((b) => b.rows.filter((e) => e.k).length) },
+    { name: "Tool and API calls", color: color(2), values: bk.list.map((b) => b.rows.filter((e) => !e.k).length) },
+  ].filter((sr) => state.kind === "all" || (state.kind === "llm") === (sr.name === "LLM calls"));
+  columnChart(document.getElementById("c-calls"), bk, callSeries, fmtInt, fmtCompact);
+  const costSeries = [{ name: "Cost", color: color(1), values: bk.list.map((b) => b.rows.reduce((a, e) => a + (e.cost || 0), 0)) }];
+  columnChart(document.getElementById("c-cost"), bk, costSeries, fmtUsd, usdTick);
+  const tokSeries = TOKEN_TYPES.map((tt, i) => ({ name: tt.name, color: color(i + 1),
+    values: bk.list.map((b) => b.rows.reduce((a, e) => a + e[tt.key], 0)) }));
+  columnChart(document.getElementById("c-tokens"), bk, tokSeries, fmtCompact, fmtCompact);
+
+  const legendCalls = document.getElementById("c-calls");
+  if (callSeries.length > 1) {
+    const lg = el("div", { class: "legend" });
+    callSeries.forEach((sr) => { const sp = el("span"); const sw = el("i", { class: "sw" }); sw.style.background = sr.color; sp.append(sw, sr.name); lg.appendChild(sp); });
+    legendCalls.appendChild(lg);
+  }
+  const tl = document.getElementById("tok-legend");
+  tl.textContent = "";
+  tokSeries.forEach((sr) => { const sp = el("span"); const sw = el("i", { class: "sw" }); sw.style.background = sr.color; sp.append(sw, sr.name); tl.appendChild(sp); });
+
+  const seriesRows = bk.list.map((b, i) => ({ when: bk.label(b.t), t: b.t, llm: b.rows.filter((e) => e.k).length,
+    tool: b.rows.filter((e) => !e.k).length, cost: costSeries[0].values[i],
+    iu: tokSeries[0].values[i], cr: tokSeries[1].values[i], cw: tokSeries[2].values[i], o: tokSeries[3].values[i],
+    tokens: tokSeries.reduce((a, sr) => a + sr.values[i], 0) }));
+  table(document.getElementById("t-calls"), [
+    { key: "when", label: "Period", sort: false }, { key: "llm", label: "LLM calls", num: true, fmt: fmtInt },
+    { key: "tool", label: "Tool and API calls", num: true, fmt: fmtInt }], seriesRows, "t");
+  table(document.getElementById("t-cost"), [
+    { key: "when", label: "Period", sort: false }, { key: "cost", label: "Cost", num: true, fmt: fmtUsd }], seriesRows, "t");
+  table(document.getElementById("t-tokens"), [{ key: "when", label: "Period", sort: false }, ...tokenColumns], seriesRows, "t");
+
+  // token mix (tall segmented bar)
+  const mix = document.getElementById("tok-mix");
+  mix.textContent = "";
+  const totalTok = s.tokens;
+  mix.setAttribute("aria-label", totalTok ? TOKEN_TYPES.map((tt) => `${tt.name} ${fmtCompact(s[tt.key])} (${fmtPct(s[tt.key] / totalTok)})`).join(", ") : "No tokens");
+  if (!totalTok) mix.appendChild(el("div", { class: "empty" }, "No tokens in this selection"));
+  TOKEN_TYPES.forEach((tt, i) => {
+    const v = s[tt.key];
+    if (!totalTok || !v) return;
+    const part = el("div", { tabindex: 0 });
+    part.style.flex = `${v} 1 0`;
+    part.style.background = color(i + 1);
+    part.style.color = `var(--ink-${i + 1})`;
+    const share = fmtPct(v / totalTok);
+    if ((v / totalTok) * mix.clientWidth > share.length * 8 + 16) part.textContent = share;
+    bindTip(part, tt.name, () => [{ color: color(i + 1), value: fmtCompact(v), name: share + " of tokens" }]);
+    mix.appendChild(part);
+  });
+
+  // who consumed what
+  const byUser = [...groupBy(rows, (e) => e.u)].map(([u, list]) => rollup(u, list, {
+    org: [...new Set(list.map((e) => e.c).filter(Boolean))].join(", "),
+    agents: [...new Set(list.map((e) => e.a))].sort().join(", "),
+  }));
+  const userCost = byUser.reduce((a, r) => a + r.cost, 0);
+  document.getElementById("users-sub").textContent =
+    `${scope}, one row per end user (the Moesif user_id). Calls made with the agent's own client-credentials token, ` +
+    `such as its LLM calls, have no end user: they are grouped under "${NO_USER}".`;
+  const userCols = [
+    { key: "name", label: "User" },
+    { key: "org", label: "Organisation", dim: true },
+    { key: "calls", label: "Calls", num: true, fmt: fmtInt },
+    { key: "llm", label: "LLM calls", num: true, fmt: fmtInt },
+    ...tokenColumns,
+    { key: "cost", label: "Cost", num: true, fmt: fmtUsd },
+    { key: "share", label: "Share of cost", num: true, render: (td, r) => {
+        const m = el("span", { class: "meter" }); const f = el("i"); f.style.width = (userCost ? (r.cost / userCost) * 100 : 0) + "%";
+        m.appendChild(f); td.append(m, fmtPct(userCost ? r.cost / userCost : null)); } },
+    { key: "errors", label: "Errors", num: true, fmt: fmtInt },
+    { key: "last", label: "Last seen", fmt: (v) => (v ? fmtTime(v) : "–"), dim: true },
+  ];
+  if (state.agent === "__all") userCols.splice(2, 0, { key: "agents", label: "Agents", dim: true });
+  if (!byUser.some((r) => r.org)) userCols.splice(1, 1);  // no company_id configured
+  byUser.forEach((r) => (r.share = r.cost));
+  table(document.getElementById("t-users"), userCols, byUser, "calls");
+
+  const byModel = [...groupBy(llmRows, (e) => e.m || "(not reported)")].map(([m, list]) => rollup(m, list));
+  table(document.getElementById("t-models"), [
+    { key: "name", label: "Model" }, { key: "calls", label: "Calls", num: true, fmt: fmtInt },
+    { key: "tokens", label: "Tokens", num: true, fmt: fmtCompact }, { key: "cost", label: "Cost", num: true, fmt: fmtUsd },
+    { key: "p95", label: "p95 latency", num: true, fmt: fmtMs }], byModel, "cost", "No LLM calls in this selection");
+
+  const byApi = [...groupBy(rows, (e) => e.api || "(unknown)")].map(([a, list]) => rollup(a, list, { kind: list[0].k ? "LLM" : "Tool / API" }));
+  table(document.getElementById("t-apis"), [
+    { key: "name", label: "API" }, { key: "kind", label: "Kind", dim: true }, { key: "calls", label: "Calls", num: true, fmt: fmtInt },
+    { key: "users", label: "Users", num: true, fmt: fmtInt }, { key: "errors", label: "Errors", num: true, fmt: fmtInt },
+    { key: "p95", label: "p95 latency", num: true, fmt: fmtMs }], byApi, "calls");
+
+  const agentsCard = document.getElementById("agents-card");
+  agentsCard.hidden = state.agent !== "__all";
+  if (!agentsCard.hidden) {
+    const byAgent = [...groupBy(rows, (e) => e.a)].map(([a, list]) => rollup(a, list));
+    table(document.getElementById("t-agents"), [
+      { key: "name", label: "Agent" }, { key: "calls", label: "Calls", num: true, fmt: fmtInt },
+      { key: "llm", label: "LLM calls", num: true, fmt: fmtInt }, { key: "tokens", label: "Tokens", num: true, fmt: fmtCompact },
+      { key: "cost", label: "Cost", num: true, fmt: fmtUsd }, { key: "users", label: "End users", num: true, fmt: fmtInt },
+      { key: "errors", label: "Errors", num: true, fmt: fmtInt }, { key: "last", label: "Last call", fmt: (v) => (v ? fmtTime(v) : "–"), dim: true }],
+      byAgent, "cost");
+  }
+
+  const recent = rows.slice(-50).reverse().map((e) => ({ ...e, tokens: tokTotal(e) }));
+  const recentCols = [
+    { key: "t", label: "Time", fmt: fmtTime, dim: true },
+    { key: "u", label: "User" }, { key: "api", label: "API" }, { key: "m", label: "Model", dim: true },
+    { key: "tokens", label: "Tokens", num: true, fmt: (v, r) => (r.tk ? fmtCompact(v) : "–") },
+    { key: "cost", label: "Cost", num: true, fmt: fmtUsd },
+    { key: "st", label: "Status", num: true, render: (td, r) => { td.textContent = r.st || "–"; if (isErr(r)) td.classList.add("err"); } },
+    { key: "d", label: "Duration", num: true, fmt: fmtMs },
+  ];
+  if (state.agent === "__all") recentCols.splice(1, 0, { key: "a", label: "Agent" });
+  table(document.getElementById("t-recent"), recentCols, recent, "t");
+}
+
+// ── wiring ──────────────────────────────────────────────────────────────────
+function init() {
+  document.getElementById("title").textContent = DATA.title;
+  const span = `${new Date(windowStart).toLocaleString()} to ${new Date(windowEnd).toLocaleString()}`;
+  document.getElementById("subtitle").textContent =
+    `Moesif events from the gateway's moesif-claims-analytics policy · ${span} · ${fmtInt(EVENTS.length)} events`;
+  document.getElementById("sample-banner").hidden = !DATA.sample;
+  document.getElementById("footer").textContent =
+    `Generated ${new Date(DATA.generated).toLocaleString()} by gateway-setup/moesif-dashboard/agent_dashboard.py. ` +
+    `Token figures come from the provider's usage block; cost from the gateway's llm-cost policy.`;
+
+  const sel = document.getElementById("f-agent");
+  const agentCalls = [...groupBy(EVENTS, (e) => e.a)].sort((a, b) => b[1].length - a[1].length);
+  sel.appendChild(el("option", { value: "__all" }, `All agents (${agentCalls.length})`));
+  for (const [name] of agentCalls) sel.appendChild(el("option", { value: name }, name));
+
+  const params = new URLSearchParams(location.hash.slice(1));
+  for (const [k, id] of [["agent", "f-agent"], ["range", "f-range"], ["kind", "f-kind"]]) {
+    const node = document.getElementById(id);
+    if (params.get(k) && [...node.options].some((o) => o.value === params.get(k))) node.value = params.get(k);
+    state[k] = node.value;
+    node.addEventListener("change", () => {
+      state[k] = node.value;
+      const h = new URLSearchParams(state); location.replace("#" + h.toString());
+      document.querySelectorAll(".card").forEach((c) => (c.style.opacity = 0.5));
+      requestAnimationFrame(renderAll);
+    });
+  }
+  document.getElementById("theme").addEventListener("click", () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    root.dataset.theme = dark ? "light" : "dark";
+    renderAll();
+  });
+  let timer;
+  window.addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(renderAll, 150); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderAll);
+  renderAll();
+}
+init();
+</script>
+</body>
+</html>

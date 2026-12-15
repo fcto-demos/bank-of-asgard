@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""Build the agent usage dashboard from the moesif-claims-analytics events in Moesif.
+
+Reads the events the gateway policy (gateway-setup/policies/moesif-claims-analytics)
+sends to Moesif, through Moesif's Management API, and writes one self-contained HTML
+page: pick an agent, see its calls, LLM calls, tokens by type, cost, and who (which end
+user) consumed what. The page has no external dependencies, so it can be opened from
+disk or put on any static host.
+
+    export MOESIF_MANAGEMENT_TOKEN=...          # Management API key, scope read:events
+    python3 gateway-setup/moesif-dashboard/agent_dashboard.py --from -7d
+    python3 gateway-setup/moesif-dashboard/agent_dashboard.py --sample   # no Moesif needed
+
+Standard library only: anyone with Python 3.10+ can run it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import html
+import json
+import os
+import random
+import secrets
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+TEMPLATE = HERE / "dashboard.html"
+DEFAULT_OUT = HERE / "out" / "agent-dashboard.html"
+DEFAULT_AGENTS = HERE / "agents.local.json"
+SOURCE = "moesif-claims-analytics"
+DEFAULT_API_BASE = "https://api.moesif.com/v1"
+DEFAULT_AGENT_FIELDS = ["metadata.applicationName", "metadata.claims.act.sub", "metadata.auth.credentialId"]
+NO_USER = "(no end user)"
+ANONYMOUS = "anonymous"  # user_id of a request that names no user (gateway and policy alike)
+UNKNOWN_AGENT = "(unidentified)"
+
+
+# ── Reading fields ───────────────────────────────────────────────────────────
+
+
+def dig(obj: Any, path: str) -> Any:
+    """Follow a dotted path. Keys that themselves contain dots (the policy publishes
+    claims keyed by the configured name, e.g. "act.sub") are tried whole first."""
+    if not path:
+        return obj
+    if not isinstance(obj, dict):
+        return None
+    parts = path.split(".")
+    for i in range(len(parts), 0, -1):
+        key = ".".join(parts[:i])
+        if key in obj:
+            found = dig(obj[key], ".".join(parts[i:]))
+            if found is not None:
+                return found
+    return None
+
+
+def first_value(event: dict, fields: list[str]) -> str | None:
+    for field in fields:
+        value = dig(event, field)
+        if value not in (None, "", []):
+            return str(value)
+    return None
+
+
+def _num(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _epoch_ms(value: Any) -> int | None:
+    if not isinstance(value, str) or not value:
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:  # Moesif stores UTC without an offset
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(parsed.timestamp() * 1000)
+
+
+class Normalizer:
+    """Turns a Moesif event into the compact record the page aggregates."""
+
+    def __init__(self, agent_fields: list[str], user_field: str, agent_names: dict[str, str],
+                 pseudonymize: bool):
+        self.agent_fields = agent_fields
+        self.user_field = user_field
+        self.agent_names = agent_names
+        self._key = secrets.token_bytes(32) if pseudonymize else None
+
+    def _user_label(self, raw: str) -> str:
+        if self._key is None:
+            return raw
+        return "user-" + hmac.new(self._key, raw.encode(), hashlib.sha256).hexdigest()[:8]
+
+    def __call__(self, event: dict) -> dict | None:
+        t = _epoch_ms(dig(event, "request.time"))
+        if t is None:
+            return None
+        meta = event.get("metadata")
+        md: dict[str, Any] = meta if isinstance(meta, dict) else {}
+
+        agent_raw = first_value(event, self.agent_fields)
+        agent = self.agent_names.get(agent_raw or "", agent_raw or UNKNOWN_AGENT)
+
+        # With a client-credentials token the token's subject is the agent's own client,
+        # not a person, and with an API key there is no user at all ("anonymous"): such a
+        # call has no end user.
+        user_raw = first_value(event, [self.user_field])
+        credential = first_value(event, ["metadata.auth.credentialId"])
+        if not user_raw or user_raw in (ANONYMOUS, agent_raw, credential):
+            user = NO_USER
+        else:
+            user = self._user_label(user_raw)
+
+        # The policy uses the built-in event's nesting: aiTokenUsage and aiMetadata.
+        tu = md.get("aiTokenUsage")
+        tokens: dict[str, Any] = tu if isinstance(tu, dict) else {}
+        ai_md = md.get("aiMetadata")
+        ai: dict[str, Any] = ai_md if isinstance(ai_md, dict) else {}
+        prompt = _num(tokens.get("promptTokens"))
+        cache_read = _num(tokens.get("cacheReadTokens"))
+        cache_write = _num(tokens.get("cacheCreationTokens"))
+        output = _num(tokens.get("completionTokens"))
+        input_total = _num(tokens.get("inputTokensTotal"))
+        if input_total is None and prompt is not None:
+            input_total = prompt + (cache_read or 0) + (cache_write or 0)
+        has_tokens = any(v is not None for v in (input_total, output, cache_read))
+        api_type = str(md.get("apiType") or "")
+        model = str(ai.get("model") or "")
+        is_llm = "llm" in api_type.lower() or bool(model) or has_tokens
+        cr, cw = cache_read or 0, cache_write or 0
+
+        return {
+            "t": t,
+            "a": agent,
+            "u": user,
+            "c": first_value(event, ["company_id"]) or "",
+            "k": 1 if is_llm else 0,
+            "api": str(md.get("apiName") or md.get("apiContext") or dig(event, "request.uri") or ""),
+            "m": model,
+            "st": int(_num(dig(event, "response.status")) or 0),
+            "d": _num(md.get("duration")),
+            "cost": _num(ai.get("llmCost")),
+            "tk": 1 if has_tokens else 0,
+            "iu": max((input_total or 0) - cr - cw, 0),
+            "cr": cr,
+            "cw": cw,
+            "o": output or 0,
+        }
+
+
+# ── Moesif Management API ────────────────────────────────────────────────────
+
+
+class MoesifSearch:
+    def __init__(self, token: str, api_base: str, app_id: str | None):
+        if urllib.parse.urlsplit(api_base).scheme != "https":
+            # The management token goes in every request: never over plain HTTP or file:.
+            raise SystemExit(f"--api-base must be an https URL, got {api_base!r}")
+        self.token = token
+        self.api_base = api_base.rstrip("/")
+        self.app_id = app_id
+
+    def _post(self, base: str, params: dict[str, str], body: dict) -> dict:
+        query = urllib.parse.urlencode(params)
+        req = urllib.request.Request(  # noqa: S310 (https enforced in __init__)
+            f"{base}/search/~/search/events?{query}",
+            data=json.dumps(body).encode(),
+            method="POST",
+            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
+                     "Accept": "application/json", "User-Agent": "agent-dashboard/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 (https enforced in __init__)
+            return json.load(resp)
+
+    def search(self, params: dict[str, str], body: dict) -> dict:
+        if self.app_id:
+            params = {**params, "app_id": self.app_id}
+        try:
+            return self._post(self.api_base, params, body)
+        except urllib.error.HTTPError as err:
+            # The API reference shows the search path both with and without /v1.
+            if err.code == 404 and self.api_base.endswith("/v1"):
+                return self._post(self.api_base[: -len("/v1")], params, body)
+            raise
+
+
+def hits_of(response: dict) -> list[dict]:
+    hits = response.get("hits")
+    if isinstance(hits, dict):
+        hits = hits.get("hits")
+    if not isinstance(hits, list):
+        return []
+    out = []
+    for hit in hits:
+        if isinstance(hit, dict):
+            source = hit.get("_source", hit)
+            if isinstance(source, dict):
+                out.append({**source, "_hit_id": hit.get("_id") or source.get("id")})
+    return out
+
+
+def fetch_events(client: MoesifSearch, date_from: str, date_to: str, page_size: int,
+                 max_events: int, all_sources: bool) -> list[dict]:
+    """Pages through the window by time: each page starts at the last event's time
+    (the API documents from/to and sort, not offsets), duplicates dropped by id."""
+    body: dict[str, Any] = {"sort": [{"request.time": "asc"}], "size": page_size}
+    if not all_sources:
+        body["post_filter"] = {"bool": {"must": [{"match": {"metadata.source": SOURCE}}]}}
+    events: list[dict] = []
+    seen: set[str] = set()
+    cursor = date_from
+    while len(events) < max_events:
+        page = hits_of(client.search({"from": cursor, "to": date_to}, body))
+        fresh = 0
+        for ev in page:
+            key = str(ev.get("_hit_id") or ev.get("transaction_id") or json.dumps(ev, sort_keys=True))
+            if key in seen:
+                continue
+            seen.add(key)
+            fresh += 1
+            events.append(ev)
+        print(f"  fetched {len(page)} events from {cursor} ({fresh} new, {len(events)} total)",
+              file=sys.stderr)
+        if len(page) < page_size:
+            break
+        last = dig(page[-1], "request.time")
+        if fresh == 0 or not isinstance(last, str) or last == cursor:
+            print("  warning: more events share one timestamp than --page-size; stopping here."
+                  " Raise --page-size to read them all.", file=sys.stderr)
+            break
+        cursor = last
+    if len(events) >= max_events:
+        print(f"  warning: stopped at --max-events {max_events}; the dashboard is partial.",
+              file=sys.stderr)
+    if not all_sources:  # the server filter is a text match; keep exact matches only
+        events = [e for e in events if dig(e, "metadata.source") == SOURCE]
+    return events[:max_events]
+
+
+# ── Sample data (for a preview without Moesif) ──────────────────────────────
+
+
+def sample_events(now: datetime, days: int = 7) -> tuple[list[dict], dict[str, str]]:
+    rng = random.Random(7)  # noqa: S311 (sample data, not security)
+    agents = {
+        "11111111-aaaa-4000-8000-000000000001": "Transactions Agent",
+        "22222222-bbbb-4000-8000-000000000002": "Savings Agent",
+        "33333333-cccc-4000-8000-000000000003": "Tax Agent",
+    }
+    weights = {"Transactions Agent": 6, "Savings Agent": 3, "Tax Agent": 1}
+    users = [f"{n}@example.com" for n in
+             ("thor", "freya", "loki", "sif", "heimdall", "idun", "bragi", "tyr")]
+    models = [("claude-haiku-5-5", 0.000001, 0.000005), ("claude-sonnet-5-5", 0.000003, 0.000015)]
+    tools = [("Agencies MCP", "Mcp"), ("Transactions API", "RestApi"), ("Savings A2A", "A2A")]
+    events = []
+    start = now - timedelta(days=days)
+    for _ in range(1400):
+        client_id = rng.choices(list(agents), weights=[weights[n] for n in agents.values()])[0]
+        when = start + timedelta(seconds=rng.uniform(0, days * 86400))
+        user = rng.choices(users, weights=[8, 6, 5, 3, 2, 2, 1, 1])[0]
+        status = rng.choices([200, 429, 500, 422], weights=[96, 2, 1, 1])[0]
+        if rng.random() < 0.7:  # an LLM call: the agent's application API key, no end user
+            model, p_in, p_out = models[0] if rng.random() < 0.75 else models[1]
+            prompt = rng.randint(20, 900)
+            cache_read = rng.choice([0, 0, 3800, 4200, 6100])
+            cache_write = 0 if cache_read else rng.choice([0, 3900])
+            out = rng.randint(40, 700) if status == 200 else 0
+            md: dict[str, Any] = {
+                "apiName": "Bank of Asgard - LLM v2 (guardrails)", "apiType": "LlmProxy",
+                "applicationId": client_id, "applicationName": agents[client_id],
+                "aiMetadata": {
+                    "model": model, "vendorName": "anthropic", "vendorVersion": "v1",
+                    "llmCost": round(prompt * p_in + cache_read * p_in * 0.1
+                                     + cache_write * p_in * 1.25 + out * p_out, 7),
+                },
+                "aiTokenUsage": {
+                    "promptTokens": prompt, "completionTokens": out,
+                    "totalTokens": prompt + cache_read + cache_write + out,
+                    "cacheReadTokens": cache_read, "cacheCreationTokens": cache_write,
+                    "inputTokensTotal": prompt + cache_read + cache_write, "hour": when.hour,
+                },
+                "duration": rng.randint(600, 6000),
+                "auth": {"authenticated": True, "type": "apikey"},
+            }
+            user_id = "anonymous"
+        else:  # a tool call on the user's behalf: OBO token, sub = user, act.sub = agent
+            api, kind = rng.choice(tools)
+            md = {"apiName": api, "apiType": kind, "duration": rng.randint(40, 900),
+                  "auth": {"authenticated": True, "type": "jwt", "credentialId": client_id},
+                  "claims": {"act.sub": client_id}}
+            user_id = user
+        md["source"] = SOURCE
+        events.append({
+            "request": {"time": when.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3], "verb": "POST"},
+            "response": {"status": status},
+            "user_id": user_id,
+            "metadata": md,
+        })
+    return events, agents
+
+
+# ── Output ───────────────────────────────────────────────────────────────────
+
+
+def load_agent_names(path: Path | None) -> dict[str, str]:
+    if path is None:
+        path = DEFAULT_AGENTS if DEFAULT_AGENTS.exists() else None
+    if path is None:
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path}: expected an object mapping identifiers to agent names")
+    return {str(k): str(v) for k, v in data.items() if not str(k).startswith("_")}
+
+
+def resolve_time(value: str, now: datetime) -> str:
+    """Moesif accepts relative times itself; the page needs absolute ones."""
+    v = value.strip()
+    if v == "now":
+        return now.isoformat(timespec="seconds")
+    if v.startswith("-") and v[-1] in "mhdwM" and v[1:-1].isdigit():
+        n = int(v[1:-1])
+        delta = {"m": timedelta(minutes=n), "h": timedelta(hours=n), "d": timedelta(days=n),
+                 "w": timedelta(weeks=n), "M": timedelta(days=30 * n)}[v[-1]]
+        return (now - delta).isoformat(timespec="seconds")
+    return v
+
+
+def render(records: list[dict], title: str, window: tuple[str, str], sample: bool,
+           out: Path) -> None:
+    payload = {
+        "title": title,
+        "from": window[0],
+        "to": window[1],
+        "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "sample": sample,
+        "noUser": NO_USER,
+        "events": sorted(records, key=lambda r: r["t"]),
+    }
+    data = json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c")
+    page = TEMPLATE.read_text(encoding="utf-8")
+    page = page.replace("__TITLE__", html.escape(title)).replace("__DATA__", data)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page, encoding="utf-8")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--from", dest="date_from", default="-7d",
+                    help="window start: relative (-24h, -7d, -1M) or ISO date-time (default -7d)")
+    ap.add_argument("--to", dest="date_to", default="now", help="window end (default now)")
+    ap.add_argument("--app-id", default=os.environ.get("MOESIF_APP_ID"),
+                    help="Moesif application to read (Management API app_id; default: the key's"
+                         " own app). Env MOESIF_APP_ID")
+    ap.add_argument("--api-base", default=os.environ.get("MOESIF_API_BASE", DEFAULT_API_BASE))
+    ap.add_argument("--agents", type=Path,
+                    help=f"JSON object mapping agent identifiers to names (default {DEFAULT_AGENTS.name}"
+                         " if present)")
+    ap.add_argument("--agent-field", action="append", dest="agent_fields",
+                    help="event field naming the agent; repeat for fallbacks, first non-empty wins"
+                         f" (default {' then '.join(DEFAULT_AGENT_FIELDS)})")
+    ap.add_argument("--user-field", default="user_id",
+                    help="event field naming the end user (default user_id)")
+    ap.add_argument("--all-sources", action="store_true",
+                    help=f"keep every event, not only metadata.source={SOURCE} (use when the"
+                         " policy has its own Moesif application)")
+    ap.add_argument("--pseudonymize-users", action="store_true",
+                    help="replace user ids with per-run pseudonyms before they reach the page")
+    ap.add_argument("--page-size", type=int, default=1000)
+    ap.add_argument("--max-events", type=int, default=100_000)
+    ap.add_argument("--title", default="Agent usage")
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--events-file", type=Path,
+                    help="read events from a JSON file (a list, or a search response) instead of Moesif")
+    ap.add_argument("--sample", action="store_true", help="build from generated sample events")
+    args = ap.parse_args()
+
+    now = datetime.now(timezone.utc)
+    agent_names = load_agent_names(args.agents)
+    window = (resolve_time(args.date_from, now), resolve_time(args.date_to, now))
+
+    if args.sample:
+        raw, agent_names = sample_events(now)
+        window = ((now - timedelta(days=7)).isoformat(timespec="seconds"),
+                  now.isoformat(timespec="seconds"))
+    elif args.events_file:
+        loaded = json.loads(args.events_file.read_text(encoding="utf-8"))
+        raw = loaded if isinstance(loaded, list) else hits_of(loaded)
+        if not args.all_sources:
+            raw = [e for e in raw if dig(e, "metadata.source") == SOURCE]
+    else:
+        token = os.environ.get("MOESIF_MANAGEMENT_TOKEN", "").strip()
+        if not token:
+            ap.error("set MOESIF_MANAGEMENT_TOKEN (Moesif Management API key with read:events),"
+                     " or use --sample / --events-file")
+        print(f"Reading {SOURCE} events from Moesif, {args.date_from} to {args.date_to}…",
+              file=sys.stderr)
+        client = MoesifSearch(token, args.api_base, args.app_id)
+        try:
+            raw = fetch_events(client, args.date_from, args.date_to, args.page_size,
+                               args.max_events, args.all_sources)
+        except urllib.error.HTTPError as err:
+            detail = err.read(500).decode("utf-8", "replace")
+            print(f"Moesif API error {err.code}: {detail}", file=sys.stderr)
+            return 1
+        except urllib.error.URLError as err:
+            print(f"Cannot reach Moesif: {err.reason}", file=sys.stderr)
+            return 1
+
+    normalize = Normalizer(args.agent_fields or DEFAULT_AGENT_FIELDS, args.user_field,
+                           agent_names, args.pseudonymize_users)
+    records = [r for r in (normalize(e) for e in raw) if r is not None]
+    render(records, args.title, window, args.sample, args.out)
+
+    agents = sorted({r["a"] for r in records})
+    print(f"Wrote {args.out} ({len(records)} events, {len(agents)} agents: {', '.join(agents) or '-'})")
+    if UNKNOWN_AGENT in agents:
+        print(f"  note: some events carry none of {args.agent_fields or DEFAULT_AGENT_FIELDS};"
+              f" they show as {UNKNOWN_AGENT}.", file=sys.stderr)
+    unnamed = [a for a in agents if a not in agent_names.values() and a != UNKNOWN_AGENT]
+    if unnamed:
+        print(f"  note: {len(unnamed)} agent identifier(s) have no name; add them to"
+              f" {DEFAULT_AGENTS.name} (see agents.sample.json).", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
