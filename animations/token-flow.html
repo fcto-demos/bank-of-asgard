@@ -17,7 +17,7 @@
   --page: #f6f0e1; --muted: #8a7a58;
   --stage: #120e08; --stage-2: #1d170e; --node: #241d12; --node-line: rgba(199,162,76,.45);
   --node-text: #faf5e9; --node-role: #b39a6a;
-  --obo: #f2c14e; --agent: #4fd1e8; --key: #b18cff; --call: #d9cfb8; --fail: #ff5a4f;
+  --obo: #f2c14e; --agent: #4fd1e8; --key: #b18cff; --call: #d9cfb8; --fail: #ff5a4f; --refresh: #6fe3a1;
   --mono: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
 }
 *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
@@ -247,7 +247,20 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
     agent_call: 'Agent call (A2A)',
     agent_call_failed: 'Agent call failed',
     agent_reply: 'Agent reply',
-    llm_call: 'LLM call'
+    llm_call: 'LLM call',
+    // Spending Digest agent (durable-digest-agent/audit.bal): one-time consent, daily refresh.
+    consent_initiated: 'Customer asked to consent (PKCE, offline_access)',
+    consent_granted: 'Customer consented (authorization code)',
+    token_issued: 'Token issued',
+    refresh_token_issued: 'Refresh token issued (DPoP-bound)',
+    refresh_initiated: 'Refresh token exchanged (DPoP proof + client secret)',
+    obo_refreshed: 'Delegated token refreshed',
+    refresh_token_rotated: 'Refresh token rotated',
+    refresh_failed: 'Refresh refused',
+    refresh_token_sealed: 'Refresh token encrypted at rest (AES-GCM)',
+    refresh_token_unsealed: 'Refresh token decrypted for this run',
+    delegation_checked: 'Delegation checked (customer, agent, DPoP key, scope)',
+    refresh_token_revoked: 'Refresh token revoked'
   };
   function eventLabel(event) {
     if (EVENT_LABELS[event]) return EVENT_LABELS[event];
@@ -276,7 +289,10 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
 
   // Events whose arrival leaves the destination holding a token (shown in its wallet).
   // (Not agent_native_auth_completed: that hands back an auth code, not a token.)
-  var ISSUE_EVENTS = { fresh: true, obo_exchanged: true, gateway_token_fresh: true };
+  var ISSUE_EVENTS = {
+    fresh: true, obo_exchanged: true, gateway_token_fresh: true,
+    token_issued: true, refresh_token_issued: true, obo_refreshed: true, refresh_token_rotated: true
+  };
 
   // ---------------------------------------------------------------------------
   // Token kinds: colour, the label on the travelling chip, and the legend text.
@@ -285,6 +301,7 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
     OBO_TOKEN: { css: 'var(--obo)', chip: 'OBO', token: 'OBO TOKEN', legend: 'OBO token (user + agent)', short: 'OBO' },
     AGENT_TOKEN: { css: 'var(--agent)', chip: 'AGENT', token: 'AGENT TOKEN', legend: 'Agent token', short: 'Agent' },
     API_KEY: { css: 'var(--key)', chip: 'KEY', token: 'API KEY', legend: 'Gateway API key', short: 'API key' },
+    REFRESH_TOKEN: { css: 'var(--refresh)', chip: 'REFRESH', token: 'REFRESH TOKEN', legend: 'Refresh token (offline access)', short: 'Refresh' },
     CALL: { css: 'var(--call)', chip: 'CALL', token: 'CALL', legend: 'Call, no token logged', short: '' }
   };
   function kindOf(type) { return KINDS[type] ? type : 'CALL'; }
@@ -298,20 +315,37 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
     agent_native_auth_failed: 'AUTH FAILED',
     agent_token_fetch: 'CODE → TOKEN',
     obo_initiated: 'OBO EXCHANGE',
-    gateway_token_fetch: 'CLIENT CREDS'
+    gateway_token_fetch: 'CLIENT CREDS',
+    consent_initiated: 'CONSENT REQUEST',
+    consent_granted: 'AUTH CODE',
+    refresh_initiated: 'REFRESH + DPoP PROOF',
+    refresh_failed: 'REFRESH REFUSED',
+    refresh_token_revoked: 'REVOKE'
   };
-  // Checks the receiving agent runs on a token it was sent: drawn on that agent as a
-  // badge, since nothing travels.
-  var LOCAL_EVENTS = { validated_incoming: true, accepted_incoming: true };
+  // Steps an actor runs on a token it holds — checking a token it was sent, encrypting one
+  // it stores: drawn on that actor as a badge, since nothing travels.
+  var LOCAL_EVENTS = {
+    validated_incoming: true, accepted_incoming: true,
+    refresh_token_sealed: true, refresh_token_unsealed: true, delegation_checked: true
+  };
+  var LOCAL_TEXT = {
+    accepted_incoming: ['TRUSTED UPSTREAM', 'TOKEN REJECTED'],
+    validated_incoming: ['TOKEN VERIFIED', 'TOKEN REJECTED'],
+    refresh_token_sealed: ['SEALED · AES-GCM', 'NOT SEALED'],
+    refresh_token_unsealed: ['UNSEALED', 'CANNOT UNSEAL'],
+    delegation_checked: ['DELEGATION OK', 'DELEGATION REFUSED']
+  };
   function checkText(event, failed) {
-    if (failed) return 'TOKEN REJECTED';
-    return event === 'accepted_incoming' ? 'TRUSTED UPSTREAM' : 'TOKEN VERIFIED';
+    var text = LOCAL_TEXT[event] || LOCAL_TEXT.validated_incoming;
+    return text[failed ? 1 : 0];
   }
-  function chipFor(event, kind) {
+  // A token bound to a key (DPoP) says so on its chip: the holder must prove the key with
+  // every use, so a stolen copy is worthless on its own.
+  function chipFor(event, kind, binding) {
     if (STEP_CHIPS[event]) return { text: STEP_CHIPS[event], step: true };
     if (event === 'cache_hit') return { text: 'CACHED ' + KINDS[kind].chip, step: false };
     if (event === 'agent_reply') return { text: 'REPLY', step: false };
-    return { text: KINDS[kind].token, step: false };
+    return { text: KINDS[kind].token + (binding ? ' · ' + binding : ''), step: false };
   }
 
   // ---------------------------------------------------------------------------
@@ -324,6 +358,7 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
     { re: /transactions api/i, role: 'RESOURCE API', angle: 0, icon: 'db' },
     { re: /savings/i, role: 'A2A AGENT', angle: 38, icon: 'bot' },
     { re: /tax/i, role: 'A2A AGENT', angle: 142, icon: 'bot' },
+    { re: /digest/i, role: 'SCHEDULED AGENT', hubRole: 'SCHEDULED AGENT', angle: -142, icon: 'bot' },
     { re: /mcp|agenc/i, role: 'MCP SERVER', angle: 90, icon: 'plug' }
   ];
   var FREE_ANGLES = [-38, -142, 64, 116, -12, -168, 12, 168];
@@ -377,15 +412,17 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
       var kind = kindOf(type);
       var meta = [formatDelta((e.epoch - t0) * 1000)];
       if (KINDS[kind].short) meta.push(KINDS[kind].short);
+      if (e.binding) meta.push(e.binding + '-bound');
       if (e.token_hash) meta.push('token ' + e.token_hash);
       if (e.sub) meta.push('sub ' + shortId(e.sub));
       if (e.act) meta.push('act ' + e.act);
       if (e.error) meta.push('error ' + e.error);
       var local = !!LOCAL_EVENTS[e.event], failed = e.success === false;
-      var chip = local ? { text: checkText(e.event, failed), step: false } : chipFor(e.event, kind);
+      var chip = local ? { text: checkText(e.event, failed), step: false } : chipFor(e.event, kind, e.binding);
+      var failedLabel = /incoming/.test(e.event) ? 'Incoming token rejected' : hop.label + ' — failed';
       return {
         i: i, event: e.event, epoch: e.epoch, origin: hop.origin, destination: hop.destination, target: hop.target || null,
-        label: local && failed ? 'Incoming token rejected' : hop.label, local: local,
+        label: local && failed ? failedLabel : hop.label, local: local,
         kind: kind, chip: chip.text, step: chip.step, color: KINDS[kind].css, failed: failed, hash: e.token_hash || null,
         scopes: Array.isArray(e.scopes) ? e.scopes : [], meta: meta.join(' · '),
         delta: formatDelta((e.epoch - t0) * 1000), issues: !!ISSUE_EVENTS[e.event]
@@ -509,7 +546,9 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
       var node = { name: name, role: spec ? spec.role : 'SYSTEM', icon: spec ? spec.icon : 'bot' };
       if (name === hub) {
         node.x = CX; node.y = CY; node.w = HUB_W; node.h = HUB_H; node.hub = true;
-        node.role = /agent/i.test(name) ? 'COORDINATOR AGENT' : node.role; node.icon = 'rune';
+        // The coordinator is the hub of a chat turn; a digest run's hub is the digest agent.
+        node.role = spec && spec.hubRole ? spec.hubRole : /agent/i.test(name) ? 'COORDINATOR AGENT' : node.role;
+        node.icon = spec && spec.hubRole ? spec.icon : 'rune';
       } else {
         var angle = spec && !taken(spec.angle) ? spec.angle : FREE_ANGLES.filter(function (a) { return !taken(a); })[0];
         if (angle === undefined) angle = used.length * 47;
