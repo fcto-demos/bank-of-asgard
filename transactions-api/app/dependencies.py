@@ -256,6 +256,8 @@ async def validate_dpop_token(request: Request, security_scopes: SecurityScopes)
     if len(proofs) != 1:
         raise HTTPException(status_code=401, detail="Exactly one DPoP proof is required", headers=challenge)
 
+    _debug_log_dpop_claims(token, proofs[0])  # TEMPORARY: demo only, remove after the demo
+
     try:
         token_data = await validate_token(security_scopes, HTTPAuthorizationCredentials(scheme="DPoP", credentials=token))
     except HTTPException as e:
@@ -266,6 +268,28 @@ async def validate_dpop_token(request: Request, security_scopes: SecurityScopes)
         raise HTTPException(status_code=401, detail="The token is not DPoP-bound", headers=challenge)
     dpop.verify_proof(proofs[0], request.method, _public_url(request), token, token_data.cnf_jkt)
     return token_data
+
+
+def _debug_log_dpop_claims(token: str, proof: str) -> None:
+    """TEMPORARY, demo only: log the claims of the access token and of the DPoP proof as
+    received, before any check (so a refused request shows them too). Decoded WITHOUT
+    verification, for display only. Neither raw JWT is logged."""
+    def _unverified(jwt_str: str) -> dict[str, Any] | str:
+        try:
+            return jwt.decode(jwt_str, options={"verify_signature": False})
+        except jwt.PyJWTError as e:
+            return f"<not decodable: {e}>"
+
+    try:
+        proof_header: dict[str, Any] | str = jwt.get_unverified_header(proof)
+    except jwt.PyJWTError as e:
+        proof_header = f"<not decodable: {e}>"
+    logger.info(
+        "DEBUG DPoP request received\n--- access token claims ---\n%s\n--- DPoP proof header ---\n%s\n--- DPoP proof claims ---\n%s",
+        json.dumps(_unverified(token), indent=2, default=str),
+        json.dumps(proof_header, indent=2, default=str),
+        json.dumps(_unverified(proof), indent=2, default=str),
+    )
 
 
 def _public_url(request: Request) -> str:
