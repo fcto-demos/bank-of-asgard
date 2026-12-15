@@ -18,6 +18,7 @@
 
 import { useState } from "react";
 import PropTypes from "prop-types";
+import { useAsgardeo } from "@asgardeo/react";
 import { Box, FormControlLabel, Switch, Typography } from "@mui/material";
 import LockIcon from "@mui/icons-material/Lock";
 import LockOpenOutlinedIcon from "@mui/icons-material/LockOpenOutlined";
@@ -31,8 +32,8 @@ const newSessionId = () =>
 
 /**
  * The assistant chat with its Managed / Unmanaged switch (the AI Gateway's guardrails on or
- * off), as every page shows it. Flipping it starts a new session, so the agent reconnects with the new
- * `secured` setting.
+ * off), as every page shows it. It starts Managed (guardrails on) for a signed-in user, Unmanaged otherwise. Flipping it starts a new session,
+ * so the agent reconnects with the new `secured` setting.
  *
  * @param {object} props
  * @param {string} [props.title]
@@ -43,8 +44,17 @@ const newSessionId = () =>
  * @param {number} [props.defaultWidth] Starting width of the resizable column.
  */
 const AssistantPanel = ({ title, subtitle, placeholder, suggestions, height, defaultWidth }) => {
-  const [secured, setSecured] = useState(false);
+  // Demo default: Managed once signed in, Unmanaged on the public page. Signing in or out
+  // resets the switch (and the session) to that default; the user can still flip it.
+  const signedIn = !!useAsgardeo().isSignedIn;
+  const [defaultFor, setDefaultFor] = useState(signedIn);
+  const [secured, setSecured] = useState(signedIn);
   const [sessionId, setSessionId] = useState(newSessionId);
+  if (signedIn !== defaultFor) {
+    setDefaultFor(signedIn);
+    setSecured(signedIn);
+    setSessionId(newSessionId());
+  }
 
   const handleSecuredToggle = (/** @type {React.ChangeEvent<HTMLInputElement>} */ e) => {
     setSecured(e.target.checked);

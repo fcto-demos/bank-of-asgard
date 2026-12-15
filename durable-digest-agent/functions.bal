@@ -1,5 +1,6 @@
 import ballerina/http;
 import ballerina/log;
+import ballerina/uuid;
 import ballerina/workflow;
 
 // One digest run: a short, durable workflow started by the ticker (scheduler.bal) once a day per
@@ -84,7 +85,13 @@ isolated function collectWithToken(string subscriptionKey) returns CollectResult
     if sealedToken is () {
         return {outcome: OUTCOME_NEEDS_RECONSENT, digestId: ()};
     }
-    TokenResponse|error refreshed = refreshDelegatedToken(check openToken(sealedToken));
+    // The run's hops in the token audit trail (audit.bal). Not written to Temporal's history.
+    string transactionId = string `run-${uuid:createType4AsString()}`;
+    string storedToken = check openToken(sealedToken);
+    emitTokenEvent({event: "refresh_token_unsealed", origin: DIGEST_ACTOR, destination: DIGEST_ACTOR,
+        transactionId, token: storedToken, tokenType: REFRESH_TOKEN, binding: DPOP_BINDING,
+        sub: subscription.sub});
+    TokenResponse|error refreshed = refreshDelegatedToken(storedToken, transactionId);
     if refreshed is ConsentRevokedError {
         // Another replica may have rotated the token since it was read: only a token that is
         // still the stored one proves the consent is gone.
@@ -100,16 +107,18 @@ isolated function collectWithToken(string subscriptionKey) returns CollectResult
     string? rotated = token.refresh_token;
     if rotated is string {
         check replaceRefreshToken(subscription.sub, rotated);
+        emitRefreshTokenSealed(transactionId, rotated);
     }
     // The identity provider must have kept the delegation: same customer, this agent, the scope,
     // bound to this agent's DPoP key. If not (an older subscription, or the binding was switched
     // off), retrying won't change it: end this permission and ask the customer again.
     error? delegation = checkDelegation(check delegatedClaims(token.access_token), subscription.sub);
+    emitDelegationChecked(transactionId, token.access_token, delegation);
     if delegation is error {
         log:printWarn("The refreshed token is not the delegation this agent needs; asking for consent again",
                 subscriptionKey = subscriptionKey, reason = delegation.message());
-        string? stored = rotated ?: check openToken(sealedToken);
-        error? revoked = stored is string ? revokeRefreshToken(stored) : ();
+        string? stored = rotated ?: storedToken;
+        error? revoked = stored is string ? revokeRefreshToken(stored, transactionId) : ();
         if revoked is error {
             log:printError("Could not revoke the digest agent's refresh token", 'error = revoked);
         }
@@ -118,9 +127,15 @@ isolated function collectWithToken(string subscriptionKey) returns CollectResult
 
     // DPoP: the token is bound to the agent's key, so the call proves possession of it (dpop.bal).
     string proof = check dpopProof("GET", string `${transactionsApiUrl}/spending/summary`, token.access_token);
-    SpendingSummary summary = check transactionsApi->/spending/summary(
+    SpendingSummary|error fetched = transactionsApi->/spending/summary(
             {Authorization: string `DPoP ${token.access_token}`, DPoP: proof}, days = digestDays);
+    emitTokenEvent({event: "api_call", origin: DIGEST_ACTOR, destination: TRANSACTIONS_API_ACTOR, transactionId,
+        token: token.access_token, tokenType: OBO_TOKEN, binding: DPOP_BINDING, scopes: [summaryScope],
+        sub: subscription.sub, act: DIGEST_ACTOR, success: fetched !is error,
+        'error: fetched is error ? fetched.message() : ()});
+    SpendingSummary summary = check fetched;
     string digestId = check insertDigest(subscription.sub, summary);
+    rememberRunTransaction(digestId, transactionId);
     log:printInfo("Spending summary collected", subscriptionKey = subscriptionKey, digestId = digestId,
             categories = summary.categories.length());
     return {outcome: OUTCOME_OK, digestId};
@@ -136,6 +151,9 @@ isolated function writeNarrative(string digestId) returns string|error {
     Digest digest = check digestById(digestId);
     CategorySpend[] categories = check digest.categoriesJson.fromJsonStringWithType();
     string|error narrative = modelNarrative(digest, categories);
+    emitTokenEvent({event: "llm_call", origin: DIGEST_ACTOR, destination: LLM_GATEWAY_ACTOR,
+        transactionId: takeRunTransaction(digestId), token: gatewayApiKey, tokenType: API_KEY,
+        success: narrative is string, 'error: narrative is error ? narrative.message() : ()});
     string outcome = OUTCOME_OK;
     string text;
     if narrative is string {

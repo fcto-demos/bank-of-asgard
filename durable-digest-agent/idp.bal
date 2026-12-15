@@ -89,9 +89,12 @@ isolated function consentUrl(string state, string codeChallenge) returns string|
 # Signs the agent in with its own credentials and returns its access token: the `actor_token`
 # that turns the customer's authorization code into a token delegated to this agent.
 #
+# + transactionId - The consent the token is for, in the token audit trail
 # + return - The agent's access token, or an error
-isolated function agentToken() returns string|error {
+isolated function agentToken(string transactionId) returns string|error {
     PkcePair pkce = newPkcePair();
+    emitTokenEvent({event: "agent_native_auth_initiated", origin: DIGEST_ACTOR, destination: IDP_ACTOR,
+        transactionId, sub: DIGEST_ACTOR});
     // App-native authentication on a confidential app must authenticate the client here too. As
     // the asgardeo SDK does, the secret goes in the form: this endpoint reads it there.
     map<string> initiation = {
@@ -132,6 +135,8 @@ isolated function agentToken() returns string|error {
         finished = check idpClient->post("/oauth2/authn", step);
     }
     if finished.flowStatus != "SUCCESS_COMPLETED" {
+        emitTokenEvent({event: "agent_native_auth_failed", origin: IDP_ACTOR, destination: DIGEST_ACTOR,
+            transactionId, sub: DIGEST_ACTOR, success: false, 'error: finished.flowStatus ?: "no status"});
         // Agents are user-type identities on IS: their secret follows the password policy and
         // can expire, which is the usual cause here.
         return error(string `Agent sign-in failed (${finished.flowStatus ?: "no status"}): check digestAgentId and digestAgentSecret. The agent's secret follows the password policy and may have expired`);
@@ -141,6 +146,10 @@ isolated function agentToken() returns string|error {
     if code is () {
         return error("Agent sign-in: no authorization code returned");
     }
+    emitTokenEvent({event: "agent_native_auth_completed", origin: IDP_ACTOR, destination: DIGEST_ACTOR,
+        transactionId, sub: DIGEST_ACTOR});
+    emitTokenEvent({event: "agent_token_fetch", origin: DIGEST_ACTOR, destination: IDP_ACTOR, transactionId,
+        tokenType: AGENT_TOKEN, grantType: "authorization_code", sub: DIGEST_ACTOR});
     TokenResponse token = check tokenRequest({
         grant_type: "authorization_code",
         client_id: digestAppClientId,
@@ -148,6 +157,8 @@ isolated function agentToken() returns string|error {
         redirect_uri: consentRedirectUri,
         code_verifier: pkce.verifier
     });
+    emitTokenEvent({event: "token_issued", origin: IDP_ACTOR, destination: DIGEST_ACTOR, transactionId,
+        token: token.access_token, tokenType: AGENT_TOKEN, binding: DPOP_BINDING, sub: DIGEST_ACTOR});
     return token.access_token;
 }
 
@@ -164,10 +175,14 @@ type AgentAuthStep record {|
 #
 # + code - The authorization code from the consent callback
 # + codeVerifier - The PKCE verifier the consent was started with
+# + transactionId - The consent, in the token audit trail
 # + return - The token response, or an error
-isolated function redeemConsent(string code, string codeVerifier) returns TokenResponse|error {
-    string actorToken = check agentToken();
-    return tokenRequest({
+isolated function redeemConsent(string code, string codeVerifier, string transactionId) returns TokenResponse|error {
+    string actorToken = check agentToken(transactionId);
+    emitTokenEvent({event: "obo_initiated", origin: DIGEST_ACTOR, destination: IDP_ACTOR, transactionId,
+        token: actorToken, tokenType: OBO_TOKEN, grantType: "authorization_code",
+        scopes: ["openid", summaryScope, OFFLINE_ACCESS], act: DIGEST_ACTOR});
+    TokenResponse|error response = tokenRequest({
         grant_type: "authorization_code",
         client_id: digestAppClientId,
         code,
@@ -175,20 +190,54 @@ isolated function redeemConsent(string code, string codeVerifier) returns TokenR
         code_verifier: codeVerifier,
         actor_token: actorToken
     });
+    if response is error {
+        emitTokenEvent({event: "obo_exchanged", origin: IDP_ACTOR, destination: DIGEST_ACTOR, transactionId,
+            tokenType: OBO_TOKEN, success: false, 'error: oauthErrorOf(response)});
+        return response;
+    }
+    emitDelegatedTokenIssued("obo_exchanged", transactionId, response.access_token);
+    emitRefreshTokenIssued("refresh_token_issued", transactionId, response.refresh_token);
+    return response;
+}
+
+isolated function emitRefreshTokenIssued(string event, string transactionId, string? refreshToken) {
+    if refreshToken is string {
+        emitTokenEvent({event, origin: IDP_ACTOR, destination: DIGEST_ACTOR, transactionId, token: refreshToken,
+            tokenType: REFRESH_TOKEN, binding: DPOP_BINDING, scopes: [OFFLINE_ACCESS]});
+    }
+}
+
+// What the audit trail says about a failed token request: the OAuth error code when the identity
+// provider sent one, else the message. Never the response body.
+isolated function oauthErrorOf(error failure) returns string {
+    if failure is TokenRequestError {
+        return failure.detail().oauthError ?: string `HTTP ${failure.detail().statusCode}`;
+    }
+    return failure.message();
 }
 
 # Exchanges a stored refresh token for a fresh delegated token. The response carries the rotated
 # refresh token, which replaces the stored one.
 #
 # + refreshToken - The current refresh token
+# + transactionId - The run, in the token audit trail
 # + return - The token response, a `ConsentRevokedError` when the identity provider no longer
 #            honours the refresh token, or another error
-isolated function refreshDelegatedToken(string refreshToken) returns TokenResponse|error {
+isolated function refreshDelegatedToken(string refreshToken, string transactionId) returns TokenResponse|error {
+    emitTokenEvent({event: "refresh_initiated", origin: DIGEST_ACTOR, destination: IDP_ACTOR, transactionId,
+        token: refreshToken, tokenType: REFRESH_TOKEN, binding: DPOP_BINDING, grantType: "refresh_token"});
     TokenResponse|error response = tokenRequest({
         grant_type: "refresh_token",
         client_id: digestAppClientId,
         refresh_token: refreshToken
     });
+    if response is error {
+        emitTokenEvent({event: "refresh_failed", origin: IDP_ACTOR, destination: DIGEST_ACTOR, transactionId,
+            tokenType: REFRESH_TOKEN, success: false, 'error: oauthErrorOf(response)});
+    } else {
+        emitDelegatedTokenIssued("obo_refreshed", transactionId, response.access_token);
+        emitRefreshTokenIssued("refresh_token_rotated", transactionId, response.refresh_token);
+    }
     if response is TokenRequestError && response.detail().oauthError == "invalid_grant" {
         return error ConsentRevokedError("The customer's consent was revoked or has expired", response);
     }
@@ -203,8 +252,17 @@ isolated function refreshDelegatedToken(string refreshToken) returns TokenRespon
 # Revokes a refresh token at the identity provider, ending the agent's access at once.
 #
 # + refreshToken - The refresh token
+# + transactionId - The consent, run or deletion, in the token audit trail
 # + return - An error when the identity provider refused or could not be reached
-isolated function revokeRefreshToken(string refreshToken) returns error? {
+isolated function revokeRefreshToken(string refreshToken, string transactionId) returns error? {
+    error? revoked = postRevocation(refreshToken);
+    emitTokenEvent({event: "refresh_token_revoked", origin: DIGEST_ACTOR, destination: IDP_ACTOR, transactionId,
+        token: refreshToken, tokenType: REFRESH_TOKEN, binding: DPOP_BINDING, success: revoked is (),
+        'error: revoked is error ? revoked.message() : ()});
+    return revoked;
+}
+
+isolated function postRevocation(string refreshToken) returns error? {
     map<string> form = {token: refreshToken, token_type_hint: "refresh_token", client_id: digestAppClientId};
     http:Response response = check idpClient->post("/oauth2/revoke", form,
             {Authorization: clientAuthorization}, mime:APPLICATION_FORM_URLENCODED);

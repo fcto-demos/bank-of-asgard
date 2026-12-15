@@ -61,6 +61,9 @@ service /digest\-agent on digestListener {
         PkcePair pkce = newPkcePair();
         string state = uuid:createType4AsString();
         check savePendingConsent(state, caller.sub, pkce.verifier);
+        emitTokenEvent({event: "consent_initiated", origin: DIGEST_ACTOR, destination: IDP_ACTOR,
+            transactionId: consentTransaction(state), grantType: "authorization_code",
+            scopes: ["openid", summaryScope, OFFLINE_ACCESS], sub: caller.sub, act: DIGEST_ACTOR});
         Subscription current = check (check subscriptionOf(caller.sub)).ensureType();
         log:printInfo("Digest consent started", via = caller.via, subscriptionKey = current.subscriptionKey);
         return {authorizeUrl: check consentUrl(state, pkce.challenge), status: current.status};
@@ -106,7 +109,7 @@ service /digest\-agent on digestListener {
         }
         string? refreshToken = check deleteSubscription(caller.sub);
         if refreshToken is string {
-            error? revoked = revokeRefreshToken(refreshToken);
+            error? revoked = revokeRefreshToken(refreshToken, string `unsubscribe-${uuid:createType4AsString()}`);
             if revoked is error {
                 // The row is gone, so the token is unusable here; the identity provider still
                 // lets it expire. Logged so an operator can revoke it by hand.
@@ -210,20 +213,25 @@ isolated function completeConsent(string? code, string? state, string? idpError)
     if consent is () {
         return {ok: false, message: "This consent has expired or was already used. Please start again."};
     }
+    string transactionId = consentTransaction(state);
     if idpError is string || code is () {
+        emitTokenEvent({event: "consent_granted", origin: IDP_ACTOR, destination: DIGEST_ACTOR, transactionId,
+            sub: consent.sub, success: false, 'error: idpError ?: "no authorization code"});
         return {ok: false, message: "You did not give the Daily Digest agent access. Nothing was set up."};
     }
-    TokenResponse|error token = redeemConsent(code, consent.codeVerifier);
+    emitTokenEvent({event: "consent_granted", origin: IDP_ACTOR, destination: DIGEST_ACTOR, transactionId,
+        grantType: "authorization_code", sub: consent.sub});
+    TokenResponse|error token = redeemConsent(code, consent.codeVerifier, transactionId);
     if token is error {
         log:printError("Could not redeem the consent", 'error = token);
         return {ok: false, message: "The bank could not complete the consent. Please try again."};
     }
     string? refreshToken = token.refresh_token;
-    error? accepted = acceptDelegation(token, consent.sub);
+    error? accepted = acceptDelegation(token, consent.sub, transactionId);
     if accepted is error || refreshToken is () {
         log:printWarn("Refused a consent", reason = accepted is error ? accepted.message() : "no refresh token");
         if refreshToken is string {
-            error? revoked = revokeRefreshToken(refreshToken);
+            error? revoked = revokeRefreshToken(refreshToken, transactionId);
             if revoked is error {
                 log:printError("Could not revoke a refused consent's refresh token", 'error = revoked);
             }
@@ -236,15 +244,18 @@ isolated function completeConsent(string? code, string? state, string? idpError)
         log:printError("Could not store the consent", 'error = stored);
         return {ok: false, message: "Something went wrong. Please try again."};
     }
+    emitRefreshTokenSealed(transactionId, refreshToken);
     Subscription|error? activated = subscriptionOf(consent.sub);
     log:printInfo("Digest consent completed",
             subscriptionKey = activated is Subscription ? activated.subscriptionKey : "unknown");
     return {ok: true, message: "Done. The Daily Digest agent will summarise your spending every day."};
 }
 
-isolated function acceptDelegation(TokenResponse token, string expectedSub) returns error? {
+isolated function acceptDelegation(TokenResponse token, string expectedSub, string transactionId) returns error? {
     DelegatedClaims claims = check delegatedClaims(token.access_token);
-    check checkDelegation(claims, expectedSub);
+    error? delegation = checkDelegation(claims, expectedSub);
+    emitDelegationChecked(transactionId, token.access_token, delegation);
+    return delegation;
 }
 
 isolated function scheduleProblem(string runTime, string timeZone) returns string? {

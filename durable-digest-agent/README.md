@@ -108,6 +108,16 @@ bal run
 
 The Temporal UI (`http://localhost:8233`) shows each run (`digest-…`) and its two activities.
 
+## Token Flow page
+
+The agent appends its token events to the demo's shared audit trail, `.demo-logs/token-audit.jsonl` at the repo root, in the same format as the Python services, so the **Token Flow** page shows them. Each consent is one transaction (`consent-…`) and each run another (`run-…`):
+
+- **Consent:** the consent request, the authorization code, the agent's own sign-in (native auth, then its token), the OBO exchange that returns the delegated token and its refresh token, both DPoP-bound, the delegation check, and the refresh token sealed with AES-GCM.
+- **Run:** the refresh token unsealed, refreshed with a DPoP proof, the rotated refresh token sealed again, the delegation check, the DPoP-bound call to the transactions API, and the model call.
+- **Revocation:** when the customer unsubscribes (`unsubscribe-…`), or when a consent or run is refused.
+
+Tokens are never written, only a 12-character SHA-256 fingerprint. The file path is the optional `tokenAuditLogPath` setting, relative to this folder. It defaults to `../.demo-logs/token-audit.jsonl`; set it to `""` to turn the events off, for example in a container.
+
 ## API
 
 All routes are under `/digest-agent`. Management routes accept two kinds of bearer token, and the customer is always the token's `sub`:
