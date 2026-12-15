@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily Spending Digest: delegated access, DPoP and token protection</title>
+<style>
+  :root {
+    --ink: #1d2433; --muted: #5b6475; --line: #d8dde6; --bg: #f6f7f9; --card: #ffffff;
+    --accent: #1f4e8c;
+    --obo: #a86b00;    --obo-bg: #fff3d6;
+    --agent: #0b7285;  --agent-bg: #e3f6f9;
+    --refresh: #1e7a46; --refresh-bg: #e4f5ea;
+    --key: #6237b8;    --key-bg: #efe8fc;
+    --dpop: #8a2c2c;   --dpop-bg: #fbe9e7;
+    --step: #5b6475;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  main { max-width: 1240px; margin: 0 auto; padding: 40px 32px 56px; }
+  h1 { font-size: 30px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.01em; }
+  h2 { font-size: 21px; margin: 0 0 4px; }
+  .lede { color: var(--muted); font-size: 17px; max-width: 900px; margin: 0 0 28px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 26px 28px 22px; margin: 0 0 24px; }
+  .section-intro { color: var(--muted); margin: 0 0 16px; max-width: 980px; }
+  .phases { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 0 0 24px; }
+  .phase { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .phase b { display: block; font-size: 16px; margin-bottom: 4px; }
+  .phase span { color: var(--muted); font-size: 14px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; color: var(--muted); margin: 0 0 22px; }
+  .legend i { display: inline-block; width: 26px; height: 12px; border-radius: 6px; vertical-align: -1px; margin-right: 6px; border: 1.5px solid; }
+  .diagram svg { display: block; width: 100%; height: auto; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 10px; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+  td:first-child { font-weight: 600; white-space: nowrap; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1.5px solid; margin: 0 4px 2px 0; }
+  .t-obo { color: var(--obo); background: var(--obo-bg); }
+  .t-agent { color: var(--agent); background: var(--agent-bg); }
+  .t-refresh { color: var(--refresh); background: var(--refresh-bg); }
+  .t-key { color: var(--key); background: var(--key-bg); }
+  .t-dpop { color: var(--dpop); background: var(--dpop-bg); }
+  ul.tight { margin: 6px 0 0; padding-left: 18px; }
+  ul.tight li { margin: 3px 0; }
+  .note { font-size: 13px; color: var(--muted); }
+  footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 8px; }
+  @media (max-width: 900px) { .phases, .grid2 { grid-template-columns: 1fr; } }
+  @media print {
+    body { background: #fff; font-size: 12px; }
+    main { padding: 0; max-width: none; }
+    section { break-inside: avoid; border-color: #ccc; }
+    .phases { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Daily Spending Digest: how the agent gets, uses and protects delegated access</h1>
+  <p class="lede">An AI agent summarises a customer's spending every day, while the customer is away. The customer gives it a standing permission once. Every credential that permission produces is narrowed to this one agent, bound to a key only the agent holds, short-lived or revocable, and encrypted wherever it is stored.</p>
+
+  <div class="phases">
+    <div class="phase"><b>1 · One-time consent</b><span>The customer lets this agent read a spending summary every day. The agent receives a delegated token and a refresh token, both bound to its DPoP key.</span></div>
+    <div class="phase"><b>2 · Every daily run</b><span>No customer present. The agent turns the stored refresh token into a fresh 5-minute token, proves its key on every call, and reads category totals only.</span></div>
+    <div class="phase"><b>3 · Stop at any time</b><span>Unsubscribing revokes the refresh token at the Identity Server. A revoked consent or a changed key stops the next run and asks the customer again.</span></div>
+  </div>
+
+  <div class="legend">
+    <span><i style="color:var(--obo);background:var(--obo-bg)"></i>Delegated token (customer + agent)</span>
+    <span><i style="color:var(--refresh);background:var(--refresh-bg)"></i>Refresh token (standing permission)</span>
+    <span><i style="color:var(--agent);background:var(--agent-bg)"></i>Agent's own token</span>
+    <span><i style="color:var(--key);background:var(--key-bg)"></i>API key</span>
+    <span><i style="color:var(--dpop);background:var(--dpop-bg)"></i>DPoP proof (signed with the agent's private key)</span>
+    <span><i style="color:var(--step);background:#fff;border-style:dashed"></i>OAuth protocol step</span>
+  </div>
+
+  <section>
+    <h2>1 · One-time consent</h2>
+    <p class="section-intro">The customer starts from the bank's web app. The agent never sees the customer's password or session token beyond identifying them, and the permission it receives names the agent itself as the actor.</p>
+    <div class="diagram" id="consent"></div>
+  </section>
+
+  <section>
+    <h2>2 · Every daily run</h2>
+    <p class="section-intro">A scheduler starts one durable workflow run per customer per day. The token is obtained, used and rotated inside a single step and never leaves it: the workflow engine's history holds only a random subscription key and a digest ID.</p>
+    <div class="diagram" id="run"></div>
+  </section>
+
+  <section>
+    <h2>3 · Stopping, and what ends access automatically</h2>
+    <div class="diagram" id="stop"></div>
+  </section>
+
+  <section>
+    <h2>What protects each credential</h2>
+    <p class="section-intro">Each row answers one question: if this one thing leaked, what could someone do with it?</p>
+    <table>
+      <thead><tr><th>Credential</th><th>Where it lives</th><th>Protection</th><th>If it leaked on its own</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="tag t-refresh">Refresh token</span></td>
+          <td>Agent's registry: encrypted per token with AES-256-GCM (labelled, rotatable key), inside a database file that is itself encrypted</td>
+          <td>Bound to the confidential client (client secret on every refresh) <b>and</b> to the agent's DPoP key. Rotates on every use. Revocable by the customer or an administrator.</td>
+          <td>Unusable: a refresh needs the client secret and a proof signed with the agent's private key.</td>
+        </tr>
+        <tr>
+          <td><span class="tag t-obo">Delegated token</span></td>
+          <td>Memory of one workflow step, for seconds</td>
+          <td>5-minute lifetime. <code>sub</code> = customer, <code>act</code> = this agent, audience = the digest app, one read-only scope. DPoP-bound (<code>cnf.jkt</code>).</td>
+          <td>Unusable: the API requires a fresh proof for that exact request, signed with the agent's key. Even then it opens one endpoint that returns totals only.</td>
+        </tr>
+        <tr>
+          <td><span class="tag t-dpop">DPoP private key</span></td>
+          <td>On the agent's host only (owner-only file, or a secret store)</td>
+          <td>Never sent anywhere: the Identity Server and the API only see its public key and signatures.</td>
+          <td>Useless without a token, and every token also needs the client secret to be refreshed. Replacing the key ends every customer's access at their next run and asks them to consent again.</td>
+        </tr>
+        <tr>
+          <td><span class="tag t-agent">Agent's own token</span></td>
+          <td>Memory, only while a consent is completed</td>
+          <td>Issued to the agent's own identity; used once as the <code>actor_token</code> that names the agent in the delegation.</td>
+          <td>Cannot read customer data: it carries no customer and no spending scope.</td>
+        </tr>
+        <tr>
+          <td>Workflow history</td>
+          <td>The workflow engine (not encrypted)</td>
+          <td>Holds only a random subscription key and digest IDs. No token, customer ID or figure ever enters it.</td>
+          <td>Reveals nothing about who the customers are.</td>
+        </tr>
+        <tr>
+          <td><span class="tag t-key">AI Gateway API key</span></td>
+          <td>Agent configuration</td>
+          <td>The model receives category totals only, has no tools and sees no token. The gateway enforces its own limits.</td>
+          <td>Model access through the gateway only, with no customer data behind it.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <div class="grid2">
+    <section>
+      <h2>DPoP in one paragraph</h2>
+      <p class="note" style="font-size:14px;color:var(--ink)">DPoP (Demonstrating Proof of Possession, RFC 9449) turns a bearer token into a sender-constrained one. The agent holds a P-256 key pair. On every token request it signs a short proof with the private key, and the Identity Server stamps the public key's thumbprint into the token (<code>cnf.jkt</code>). On every API call the agent signs a new proof naming the HTTP method, the URL and a hash of the token, with a timestamp and a unique ID. The API accepts the token only if the proof is signed by the key the token names, matches the request, is fresh (±60 s) and has not been seen before. A copied token, without the private key, is worthless.</p>
+    </section>
+    <section>
+      <h2>Checks at each end</h2>
+      <ul class="tight">
+        <li><b>Identity Server:</b> client secret, PKCE verifier, single-use code, the agent's actor token, a valid DPoP proof; issues tokens bound to the key; rotates refresh tokens.</li>
+        <li><b>Agent:</b> the delegated token is for the customer who started the consent, names this agent as <code>act</code>, carries the scope, and is bound to its own key. If not, it revokes the refresh token and stores nothing.</li>
+        <li><b>Transactions API:</b> signature, issuer, audience = the digest app, <code>act</code> = the digest agent, the read-only scope, and the DPoP proof (key, method, URL, token hash, time, single use). A DPoP-bound token sent as a plain bearer token is refused everywhere.</li>
+      </ul>
+    </section>
+  </div>
+
+  <footer>Bank of Asgard demo · Daily Spending Digest agent · Token flow and security design</footer>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var NS = 'http://www.w3.org/2000/svg';
+  var KIND = {
+    obo: ['var(--obo)', 'var(--obo-bg)'], refresh: ['var(--refresh)', 'var(--refresh-bg)'],
+    agent: ['var(--agent)', 'var(--agent-bg)'], key: ['var(--key)', 'var(--key-bg)'],
+    dpop: ['var(--dpop)', 'var(--dpop-bg)'], step: ['var(--step)', '#ffffff']
+  };
+  var measure = document.createElement('canvas').getContext('2d');
+  function textWidth(text, size, weight) {
+    measure.font = (weight || 400) + ' ' + size + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
+    return measure.measureText(text).width;
+  }
+  function wrap(text, width, size, weight) {
+    var words = text.split(' '), lines = [], line = '';
+    words.forEach(function (w) {
+      var next = line ? line + ' ' + w : w;
+      if (textWidth(next, size, weight) > width && line) { lines.push(line); line = w; } else { line = next; }
+    });
+    if (line) lines.push(line);
+    return lines;
+  }
+  function el(name, attrs, parent, text) {
+    var n = document.createElementNS(NS, name);
+    Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, attrs[k]); });
+    if (text !== undefined) n.textContent = text;
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+
+  // A sequence diagram: lanes across the top, one row per step. A step is an arrow between
+  // two lanes, or a note on one lane (from === to). Chips name what travels on the arrow.
+  function sequence(host, lanes, steps) {
+    var W = 1180, left = 20, right = 20, headH = 64, top = 18;
+    var laneW = (W - left - right) / lanes.length;
+    var x = {}; lanes.forEach(function (l, i) { x[l.id] = left + laneW * i + laneW / 2; });
+    var rows = [], y = top + headH + 22;
+    steps.forEach(function (s, i) {
+      var self = s.from === s.to;
+      var span = self ? Math.min(laneW * 1.9, 460) : Math.abs(x[s.to] - x[s.from]) - 40;
+      // Text may run past a short arrow, but stays inside the diagram.
+      var startX = self ? 0 : Math.min(x[s.from], x[s.to]) + 34;
+      var textW = self ? Math.max(span, 300) : Math.min(Math.max(span, 420), W - startX - 16);
+      var title = wrap(s.label, textW - 30, 14, 600);
+      var detail = s.detail ? wrap(s.detail, textW - 30, 12.5) : [];
+      var chipRows = (s.chips || []).length ? 1 : 0;
+      var h = 14 + title.length * 18 + detail.length * 16 + chipRows * 26 + (self ? 14 : 22);
+      rows.push({ s: s, i: i, y: y, h: h, title: title, detail: detail, self: self, textW: textW });
+      y += h + 8;
+    });
+    var H = y + 10;
+    var svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img' }, host);
+    el('title', {}, svg, host.getAttribute('data-title') || 'Sequence diagram');
+    var defs = el('defs', {}, svg);
+    Object.keys(KIND).forEach(function (k) {
+      var m = el('marker', { id: host.id + '-arrow-' + k, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 8, markerHeight: 8, orient: 'auto-start-reverse' }, defs);
+      el('path', { d: 'M0 0 L10 5 L0 10 z', fill: KIND[k][0] }, m);
+    });
+
+    // Lanes and lifelines.
+    lanes.forEach(function (l) {
+      var cx = x[l.id], bw = laneW - 18;
+      el('line', { x1: cx, y1: top + headH, x2: cx, y2: H - 6, stroke: '#c9cfda', 'stroke-width': 1.5, 'stroke-dasharray': '4 5' }, svg);
+      el('rect', { x: cx - bw / 2, y: top, width: bw, height: headH, rx: 10, fill: l.fill || '#eef3fa', stroke: l.stroke || '#b9c7dc', 'stroke-width': 1.4 }, svg);
+      el('text', { x: cx, y: top + 27, 'text-anchor': 'middle', 'font-size': 15, 'font-weight': 700, fill: '#1d2433' }, svg, l.label);
+      el('text', { x: cx, y: top + 46, 'text-anchor': 'middle', 'font-size': 12, fill: '#5b6475' }, svg, l.sub || '');
+    });
+
+    rows.forEach(function (r) {
+      var s = r.s, kind = s.kind || 'step', color = KIND[kind][0];
+      var ax = x[s.from], bx = x[s.to];
+      var cx = r.self ? ax : (ax + bx) / 2;
+      var boxW = r.textW, boxX = cx - boxW / 2;
+      if (r.self) {
+        boxX = Math.min(Math.max(ax - boxW / 2, 8), W - boxW - 8);
+        el('rect', { x: boxX, y: r.y, width: boxW, height: r.h - 6, rx: 9, fill: '#f8fafc', stroke: color, 'stroke-width': 1.3, 'stroke-dasharray': kind === 'step' ? '5 4' : '' }, svg);
+      }
+      var ty = r.y + 18;
+      var num = el('g', {}, svg);
+      var nx = r.self ? boxX + 16 : Math.min(ax, bx) + 18;
+      el('circle', { cx: nx, cy: ty - 5, r: 10, fill: '#1f4e8c' }, num);
+      el('text', { x: nx, y: ty - 1, 'text-anchor': 'middle', 'font-size': 11, 'font-weight': 700, fill: '#fff' }, num, String(r.i + 1));
+      var tx = r.self ? boxX + 32 : Math.min(ax, bx) + 34;
+      r.title.forEach(function (line, k) {
+        el('text', { x: tx, y: ty + k * 18, 'font-size': 14, 'font-weight': 600, fill: '#1d2433' }, svg, line);
+      });
+      var dy = ty + r.title.length * 18 - 2;
+      r.detail.forEach(function (line, k) {
+        el('text', { x: tx, y: dy + k * 16, 'font-size': 12.5, fill: '#5b6475' }, svg, line);
+      });
+      var cy = dy + r.detail.length * 16 + 2;
+      var chipX = tx;
+      (s.chips || []).forEach(function (c) {
+        var k = KIND[c.k], w = textWidth(c.t, 11.5, 700) + 20;
+        el('rect', { x: chipX, y: cy, width: w, height: 20, rx: 10, fill: k[1], stroke: k[0], 'stroke-width': 1.4, 'stroke-dasharray': c.k === 'step' ? '4 3' : '' }, svg);
+        el('text', { x: chipX + w / 2, y: cy + 14, 'text-anchor': 'middle', 'font-size': 11.5, 'font-weight': 700, fill: k[0] }, svg, c.t);
+        chipX += w + 8;
+      });
+      if (!r.self) {
+        var ay = r.y + r.h - 10;
+        var dir = bx > ax ? 1 : -1;
+        el('line', { x1: ax + dir * 4, y1: ay, x2: bx - dir * 6, y2: ay, stroke: color, 'stroke-width': 2.2,
+          'stroke-dasharray': kind === 'step' ? '7 5' : '', 'marker-end': 'url(#' + host.id + '-arrow-' + kind + ')' }, svg);
+      }
+    });
+  }
+
+  var bankLane = { fill: '#eef3fa', stroke: '#b9c7dc' };
+  var agentLane = { fill: '#fff7e6', stroke: '#e3c07a' };
+
+  sequence(document.getElementById('consent'), [
+    { id: 'cust', label: 'Customer', sub: 'bank web app, signed in' },
+    { id: 'agent', label: 'Digest agent', sub: 'confidential client · DPoP key', fill: agentLane.fill, stroke: agentLane.stroke },
+    { id: 'idp', label: 'Identity Server', sub: 'OAuth 2.0 / OIDC' },
+    { id: 'reg', label: 'Agent registry', sub: 'encrypted database file' }
+  ], [
+    { from: 'cust', to: 'agent', kind: 'step', label: 'Turn on the daily digest',
+      detail: 'The app calls the agent with the customer\'s own sign-in token. The agent asks the Identity Server who it belongs to (userinfo) and never stores it.' },
+    { from: 'agent', to: 'cust', kind: 'step', label: 'Consent link',
+      detail: 'Scope: openid read_spending_summary offline_access. requested_actor = the digest agent. PKCE (S256) and a single-use state, valid 10 minutes.',
+      chips: [{ k: 'step', t: 'CONSENT REQUEST · PKCE' }] },
+    { from: 'cust', to: 'idp', kind: 'step', label: 'The customer reviews and approves',
+      detail: 'The consent screen is always shown (prompt=consent): read your spending summary, every day, until you stop it.' },
+    { from: 'idp', to: 'agent', kind: 'step', label: 'Authorization code',
+      detail: 'Delivered to the agent\'s registered callback. The state must match a pending consent, and is used once.',
+      chips: [{ k: 'step', t: 'AUTH CODE' }] },
+    { from: 'agent', to: 'idp', kind: 'agent', label: 'The agent signs in as itself',
+      detail: 'Its own agent identity and secret, with PKCE. The resulting agent token is the actor token that names it in the delegation.',
+      chips: [{ k: 'agent', t: 'AGENT TOKEN' }] },
+    { from: 'agent', to: 'idp', kind: 'step', label: 'Exchange the code for a delegated token',
+      detail: 'Code + PKCE verifier + actor token + client secret, and a DPoP proof signed with the agent\'s private key.',
+      chips: [{ k: 'step', t: 'CODE + ACTOR TOKEN' }, { k: 'dpop', t: 'DPoP PROOF' }] },
+    { from: 'idp', to: 'agent', kind: 'obo', label: 'Delegated access token and refresh token, both bound to the agent\'s key',
+      detail: 'Access token: sub = customer, act = digest agent, one read-only scope, 5 minutes, cnf.jkt = the key\'s thumbprint. Refresh token: needs the client secret and the same key.',
+      chips: [{ k: 'obo', t: 'DELEGATED TOKEN · DPoP' }, { k: 'refresh', t: 'REFRESH TOKEN · DPoP' }] },
+    { from: 'agent', to: 'agent', kind: 'obo', label: 'The agent checks what it received',
+      detail: 'Same customer who started the consent, this agent as act, bound to its own key, scope granted. Otherwise it revokes the refresh token and stores nothing.' },
+    { from: 'agent', to: 'reg', kind: 'refresh', label: 'Store the refresh token, sealed',
+      detail: 'AES-256-GCM with a labelled key that can be rotated, inside an encrypted database file. The access token is discarded.',
+      chips: [{ k: 'refresh', t: 'SEALED · AES-GCM' }] }
+  ]);
+
+  sequence(document.getElementById('run'), [
+    { id: 'sched', label: 'Scheduler + workflow', sub: 'durable, retried' },
+    { id: 'agent', label: 'Digest agent', sub: 'one workflow step', fill: agentLane.fill, stroke: agentLane.stroke },
+    { id: 'idp', label: 'Identity Server', sub: 'token endpoint' },
+    { id: 'api', label: 'Transactions API', sub: 'resource server' },
+    { id: 'llm', label: 'AI Gateway → LLM', sub: 'summary text only' }
+  ], [
+    { from: 'sched', to: 'agent', kind: 'step', label: 'The customer\'s chosen time: start today\'s run',
+      detail: 'One run per customer per day. The workflow input is a random subscription key: no token, no customer ID.' },
+    { from: 'agent', to: 'agent', kind: 'refresh', label: 'Open the stored refresh token',
+      detail: 'Read from the registry and decrypted in memory, only inside this step.',
+      chips: [{ k: 'refresh', t: 'UNSEALED' }] },
+    { from: 'agent', to: 'idp', kind: 'refresh', label: 'Refresh: refresh token + client secret + DPoP proof',
+      detail: 'Without the client secret or a proof signed with the same key, the Identity Server refuses.',
+      chips: [{ k: 'refresh', t: 'REFRESH TOKEN · DPoP' }, { k: 'dpop', t: 'DPoP PROOF' }] },
+    { from: 'idp', to: 'agent', kind: 'obo', label: 'New 5-minute delegated token, and a rotated refresh token',
+      detail: 'The previous refresh token stops working. Both new tokens are bound to the same key.',
+      chips: [{ k: 'obo', t: 'DELEGATED TOKEN · DPoP' }, { k: 'refresh', t: 'ROTATED REFRESH TOKEN' }] },
+    { from: 'agent', to: 'agent', kind: 'obo', label: 'Seal the rotated refresh token, check the delegation again',
+      detail: 'Stored encrypted for tomorrow. Customer, agent, key binding and scope are checked on every run.',
+      chips: [{ k: 'refresh', t: 'SEALED · AES-GCM' }] },
+    { from: 'agent', to: 'api', kind: 'obo', label: 'GET /spending/summary with the token and a new DPoP proof',
+      detail: 'Authorization: DPoP <token>. The proof names the method, the URL and a hash of the token, with a timestamp and a unique ID.',
+      chips: [{ k: 'obo', t: 'DELEGATED TOKEN · DPoP' }, { k: 'dpop', t: 'DPoP PROOF' }] },
+    { from: 'api', to: 'api', kind: 'obo', label: 'The API verifies token and proof',
+      detail: 'Signature and issuer; audience = digest app; act = digest agent; scope; proof signed by the key in cnf.jkt; method, URL and token hash match; fresh (±60 s); not replayed.' },
+    { from: 'api', to: 'agent', kind: 'step', label: 'Spending totals by category, for 7 days',
+      detail: 'Totals only, never individual transactions. Stored as today\'s digest; the token is discarded with the step.' },
+    { from: 'agent', to: 'llm', kind: 'key', label: 'Write the summary text',
+      detail: 'Through the AI Gateway with its API key. The model gets the totals only: no tools, no token, no customer ID.',
+      chips: [{ k: 'key', t: 'API KEY' }] }
+  ]);
+
+  sequence(document.getElementById('stop'), [
+    { id: 'cust', label: 'Customer', sub: 'bank web app' },
+    { id: 'agent', label: 'Digest agent', sub: 'registry', fill: agentLane.fill, stroke: agentLane.stroke },
+    { id: 'idp', label: 'Identity Server', sub: 'revocation' }
+  ], [
+    { from: 'cust', to: 'agent', kind: 'step', label: 'Stop the daily digest',
+      detail: 'The subscription, its digests and any pending consent are deleted.' },
+    { from: 'agent', to: 'idp', kind: 'refresh', label: 'Revoke the refresh token',
+      detail: 'With the client secret. Any later refresh fails. An administrator can do the same from the Identity Server console.',
+      chips: [{ k: 'step', t: 'REVOKE' }] },
+    { from: 'agent', to: 'agent', kind: 'step', label: 'Access also ends by itself when…',
+      detail: 'the consent is revoked or expires (invalid_grant), the agent\'s DPoP key is replaced (invalid_dpop_proof), or a refreshed token no longer matches the delegation. The run then stops, the subscription asks for consent again, and the app shows a Renew banner.' }
+  ]);
+})();
+</script>
+</body>
+</html>
