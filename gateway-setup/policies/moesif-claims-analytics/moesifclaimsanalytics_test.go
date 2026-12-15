@@ -118,9 +118,13 @@ func TestResolveClaims(t *testing.T) {
 	if _, userID, _ = resolveClaims(&cfg, authContext()); userID != "user-123" {
 		t.Errorf("fallback userID = %q", userID)
 	}
-	// No auth context: nothing at all.
-	if c, u, co := resolveClaims(&cfg, nil); c != nil || u != "" || co != "" {
-		t.Errorf("expected empty result without AuthContext")
+	// No auth context: no claims, and the built-in publisher's anonymous user.
+	if c, u, co := resolveClaims(&cfg, nil); c != nil || u != "anonymous" || co != "" {
+		t.Errorf("without AuthContext: claims %v user %q company %q", c, u, co)
+	}
+	// An auth layer with no subject (api-key-auth) is anonymous too.
+	if _, u, _ := resolveClaims(&cfg, &policy.AuthContext{Authenticated: true, AuthType: "apikey"}); u != "anonymous" {
+		t.Errorf("subject-less userID = %q", u)
 	}
 }
 
@@ -137,9 +141,9 @@ func TestUsageAnthropicStreamSplitAcrossChunks(t *testing.T) {
 	s := &sseScanner{maxLine: maxSSELine}
 	for i := 0; i < len(stream); i += 7 { // split mid-line on purpose
 		end := min(i+7, len(stream))
-		s.feed([]byte(stream[i:end]), &u)
+		s.feed([]byte(stream[i:end]), u.sseData)
 	}
-	s.flush(&u)
+	s.flush(u.sseData)
 
 	if u.Model != "claude-haiku-5-5" || u.Vendor != "anthropic" {
 		t.Errorf("model %q vendor %q", u.Model, u.Vendor)
@@ -160,9 +164,9 @@ func TestSSEOverlongLineSkipped(t *testing.T) {
 	// it is dropped whole, and the scanner resumes at the next newline.
 	var u usage
 	s := &sseScanner{maxLine: 16}
-	s.feed([]byte(`data: {"usage":{"input_tokens":99, `), &u)
-	s.feed([]byte(`"pad":"xxxxxxxxxxxxxxxx"}}`), &u)
-	s.feed([]byte("\n"+`data: {"usage":{"input_tokens":5}}`+"\n"), &u)
+	s.feed([]byte(`data: {"usage":{"input_tokens":99, `), u.sseData)
+	s.feed([]byte(`"pad":"xxxxxxxxxxxxxxxx"}}`), u.sseData)
+	s.feed([]byte("\n"+`data: {"usage":{"input_tokens":5}}`+"\n"), u.sseData)
 	if u.PromptTokens != 5 {
 		t.Errorf("overlong line should be skipped and the next one parsed, got %+v", u)
 	}
@@ -326,15 +330,27 @@ func TestEndToEndBufferedGzip(t *testing.T) {
 	}
 	md := ev["metadata"].(map[string]interface{})
 	checks := map[string]interface{}{
-		"apiName": "Bank of Asgard - LLM v2 (guardrails)", "apiType": "LlmProxy", "model": "claude-haiku-5-5",
-		"vendorName": "anthropic", "promptTokens": float64(2), "completionTokens": float64(316),
-		"totalTokens": float64(318), "llmCost": 0.0004231, "isEgress": true, "routeName": "r1",
-		"inputTokensTotal": float64(2), "cacheReadTokens": float64(0), "cacheCreationTokens": float64(0),
+		"apiName": "Bank of Asgard - LLM v2 (guardrails)", "apiType": "LlmProxy", "subType": "LlmProxy",
+		"isEgress": true, "routeName": "r1", "commonName": "N/A", "source": "moesif-claims-analytics",
 		"responseContentType": "application/json", "responseSize": float64(gz.Len()),
+		"aiMetadata.model": "claude-haiku-5-5", "aiMetadata.requestedModel": "claude-haiku-5-5",
+		"aiMetadata.vendorName": "anthropic", "aiMetadata.vendorVersion": "v1", "aiMetadata.llmCost": 0.0004231,
+		"aiTokenUsage.promptTokens": float64(2), "aiTokenUsage.completionTokens": float64(316),
+		"aiTokenUsage.totalTokens": float64(318), "aiTokenUsage.inputTokensTotal": float64(2),
+		"aiTokenUsage.cacheReadTokens": float64(0), "aiTokenUsage.cacheCreationTokens": float64(0),
 	}
 	for k, v := range checks {
-		if md[k] != v {
-			t.Errorf("metadata[%q] = %v, want %v", k, md[k], v)
+		if got := field(md, k); got != v {
+			t.Errorf("metadata.%s = %v, want %v", k, got, v)
+		}
+	}
+	if _, ok := field(md, "aiTokenUsage.hour").(float64); !ok {
+		t.Errorf("aiTokenUsage.hour missing: %v", md["aiTokenUsage"])
+	}
+	// The built-in event has none of these at the top level; they live nested now.
+	for _, flat := range []string{"model", "vendorName", "llmCost", "promptTokens", "totalTokens", "hour", "errorType"} {
+		if _, ok := md[flat]; ok {
+			t.Errorf("metadata.%s should not be at the top level", flat)
 		}
 	}
 	claims := md["claims"].(map[string]interface{})
@@ -383,14 +399,14 @@ func TestEndToEndStreamed(t *testing.T) {
 		t.Fatal("no batch received")
 	}
 	md := batch[0]["metadata"].(map[string]interface{})
-	if md["promptTokens"] != float64(12) || md["completionTokens"] != float64(40) || md["stream"] != true {
+	if field(md, "aiTokenUsage.promptTokens") != float64(12) || field(md, "aiTokenUsage.completionTokens") != float64(40) || md["stream"] != true {
 		t.Errorf("streamed usage: %v", md)
 	}
-	if md["vendorName"] != "anthropic-via-gw" {
-		t.Errorf("vendorName override ignored: %v", md["vendorName"])
+	if v := field(md, "aiMetadata.vendorName"); v != "anthropic-via-gw" {
+		t.Errorf("vendorName override ignored: %v", v)
 	}
-	if _, ok := batch[0]["user_id"]; ok {
-		t.Errorf("no AuthContext means no user_id")
+	if u := batch[0]["user_id"]; u != "anonymous" {
+		t.Errorf("no AuthContext means the anonymous user, got %v", u)
 	}
 	if _, ok := md["claims"]; ok {
 		t.Errorf("no AuthContext means no claims")
@@ -421,5 +437,182 @@ func TestExchangeStateIsOpaqueToJSON(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "secret") || strings.Contains(string(raw), "/x") {
 		t.Errorf("metadata snapshot exposes state: %s", raw)
+	}
+}
+
+// field reads a dotted path out of decoded event metadata.
+func field(md map[string]interface{}, path string) interface{} {
+	var cur interface{} = md
+	for _, part := range strings.Split(path, ".") {
+		m, ok := cur.(map[string]interface{})
+		if !ok {
+			return nil
+		}
+		cur = m[part]
+	}
+	return cur
+}
+
+// publishOne runs one exchange through a fresh policy and returns the event sent.
+func publishOne(t *testing.T, run func(p *Policy)) map[string]interface{} {
+	t.Helper()
+	c, srv := newCapture(t)
+	pol, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"application_id": "t", "base_url": srv.URL, "batch_size": 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(pol.(*Policy))
+	select {
+	case batch := <-c.events:
+		return batch[0]
+	case <-time.After(5 * time.Second):
+		t.Fatal("no batch received")
+	}
+	return nil
+}
+
+func TestResolveApplication(t *testing.T) {
+	// api-key-auth: name and id in AuthContext.Properties, found through an
+	// auth layer stacked on top of it.
+	ac := &policy.AuthContext{AuthType: "jwt", Previous: &policy.AuthContext{
+		AuthType:   "apikey",
+		Properties: map[string]string{"ApplicationName": "Bank of Asgard - Transactions Agent", "ApplicationID": "app-1"},
+	}}
+	if id, name := resolveApplication(ac, nil); id != "app-1" || name != "Bank of Asgard - Transactions Agent" {
+		t.Errorf("api key app: %q %q", id, name)
+	}
+	// jwt-auth with an applicationIdClaim: an id only, from shared metadata.
+	md := map[string]interface{}{"x-wso2-application-id": "app-from-claim"}
+	if id, name := resolveApplication(&policy.AuthContext{AuthType: "jwt"}, md); id != "app-from-claim" || name != "" {
+		t.Errorf("jwt app: %q %q", id, name)
+	}
+	if id, name := resolveApplication(nil, nil); id != "" || name != "" {
+		t.Errorf("no auth: %q %q", id, name)
+	}
+}
+
+func TestAPIKeyApplicationAndUpstreamError(t *testing.T) {
+	ctx := context.Background()
+	sc := newShared()
+	sc.AuthContext = &policy.AuthContext{Authenticated: true, AuthType: "apikey",
+		Properties: map[string]string{"ApplicationName": "Bank of Asgard - Tax Agent", "ApplicationID": "app-tax"}}
+	ev := publishOne(t, func(p *Policy) {
+		p.OnRequestHeaders(ctx, &policy.RequestHeaderContext{SharedContext: sc, Method: "POST", Path: "/boa-llm-v2/v1/messages"}, nil)
+		p.OnRequestBody(ctx, &policy.RequestContext{SharedContext: sc,
+			Body: &policy.Body{Present: true, Content: []byte(`{"model":"claude-haiku-5-5"}`)}}, nil)
+		p.OnResponseHeaders(ctx, &policy.ResponseHeaderContext{SharedContext: sc, ResponseStatus: 422,
+			ResponseHeaders: policy.NewHeaders(map[string][]string{"content-type": {"application/json"}})}, nil)
+		p.OnResponseBody(ctx, &policy.ResponseContext{SharedContext: sc, ResponseStatus: 422,
+			ResponseBody: &policy.Body{Present: true, Content: []byte(`{"type":"error"}`), EndOfStream: true}}, nil)
+	})
+	md := ev["metadata"].(map[string]interface{})
+	checks := map[string]interface{}{
+		"applicationName": "Bank of Asgard - Tax Agent", "applicationId": "app-tax",
+		"errorType": "OTHER", "errorCode": float64(422), "errorMessage": "UNCLASSIFIED",
+		"error.errorCode": float64(422), "error.errorMessage": "UNCLASSIFIED",
+		"aiMetadata.model": "claude-haiku-5-5",
+	}
+	for k, v := range checks {
+		if got := field(md, k); got != v {
+			t.Errorf("metadata.%s = %v, want %v", k, got, v)
+		}
+	}
+	// No usage in the response: hour only, no token fields.
+	if tokens := md["aiTokenUsage"].(map[string]interface{}); len(tokens) != 1 || tokens["hour"] == nil {
+		t.Errorf("aiTokenUsage without usage should hold only hour: %v", tokens)
+	}
+	if ev["user_id"] != "anonymous" {
+		t.Errorf("an API key names no user: user_id = %v", ev["user_id"])
+	}
+}
+
+func mcpShared() *policy.SharedContext {
+	sc := newShared()
+	sc.APIKind = policy.APIKindMCP
+	sc.APIName = "Bank of Asgard - Agencies MCP"
+	sc.APIContext = "/boa-agencies"
+	return sc
+}
+
+func TestMCPToolCallBuffered(t *testing.T) {
+	ctx := context.Background()
+	sc := mcpShared()
+	ev := publishOne(t, func(p *Policy) {
+		p.OnRequestHeaders(ctx, &policy.RequestHeaderContext{SharedContext: sc, Method: "POST", Path: "/boa-agencies/mcp",
+			Headers: policy.NewHeaders(map[string][]string{"mcp-session-id": {"sess-1"}})}, nil)
+		p.OnRequestBody(ctx, &policy.RequestContext{SharedContext: sc, Body: &policy.Body{Present: true,
+			Content: []byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"find_agency","arguments":{}}}`)}}, nil)
+		p.OnResponseHeaders(ctx, &policy.ResponseHeaderContext{SharedContext: sc, ResponseStatus: 200,
+			ResponseHeaders: policy.NewHeaders(map[string][]string{"content-type": {"application/json"}})}, nil)
+		p.OnResponseBody(ctx, &policy.ResponseContext{SharedContext: sc, ResponseStatus: 200, ResponseBody: &policy.Body{Present: true,
+			Content: []byte(`{"jsonrpc":"2.0","id":7,"result":{"content":[],"isError":false}}`), EndOfStream: true}}, nil)
+	})
+	md := ev["metadata"].(map[string]interface{})
+	want := map[string]interface{}{
+		"apiType": "Mcp", "mcpAnalytics.sessionId": "sess-1", "mcpAnalytics.jsonRpcMethod": "tools/call",
+		"mcpAnalytics.jsonRpcId": "7", "mcpAnalytics.capability": "TOOL",
+		"mcpAnalytics.capabilityName": "find_agency", "mcpAnalytics.isError": false,
+	}
+	for k, v := range want {
+		if got := field(md, k); got != v {
+			t.Errorf("metadata.%s = %v, want %v", k, got, v)
+		}
+	}
+	for _, llmOnly := range []string{"aiMetadata", "aiTokenUsage", "isEgress"} {
+		if _, ok := md[llmOnly]; ok {
+			t.Errorf("an MCP event should carry no %s", llmOnly)
+		}
+	}
+}
+
+func TestMCPInitializeStreamed(t *testing.T) {
+	ctx := context.Background()
+	sc := mcpShared()
+	ev := publishOne(t, func(p *Policy) {
+		p.OnRequestHeaders(ctx, &policy.RequestHeaderContext{SharedContext: sc, Method: "POST", Path: "/boa-agencies/mcp"}, nil)
+		p.OnRequestBody(ctx, &policy.RequestContext{SharedContext: sc, Body: &policy.Body{Present: true,
+			Content: []byte(`{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"strands","version":"1.2"}}}`)}}, nil)
+		p.OnResponseHeaders(ctx, &policy.ResponseHeaderContext{SharedContext: sc, ResponseStatus: 200,
+			ResponseHeaders: policy.NewHeaders(map[string][]string{
+				"content-type": {"text/event-stream"}, "mcp-session-id": {"sess-new"}})}, nil)
+		chunks := []string{
+			`data: {"jsonrpc":"2.0","method":"notifications/message","params":{}}` + "\n\nda",
+			`ta: {"jsonrpc":"2.0","id":"init-1","result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"agencies","version":"0.3"}}}` + "\n\n",
+		}
+		for i, ch := range chunks {
+			p.OnResponseBodyChunk(ctx, &policy.ResponseStreamContext{SharedContext: sc, ResponseStatus: 200},
+				&policy.StreamBody{Chunk: []byte(ch), Index: uint64(i)}, nil)
+		}
+		p.OnResponseBodyChunk(ctx, &policy.ResponseStreamContext{SharedContext: sc, ResponseStatus: 200},
+			&policy.StreamBody{EndOfStream: true, Index: 2}, nil)
+	})
+	md := ev["metadata"].(map[string]interface{})
+	want := map[string]interface{}{
+		"mcpAnalytics.sessionId": "sess-new", "mcpAnalytics.jsonRpcMethod": "initialize", "mcpAnalytics.jsonRpcId": "init-1",
+		"mcpAnalytics.clientInfo.name": "strands", "mcpAnalytics.clientInfo.requestedProtocolVersion": "2025-06-18",
+		"mcpAnalytics.serverInfo.name": "agencies", "mcpAnalytics.serverInfo.version": "0.3", "mcpAnalytics.isError": false,
+	}
+	for k, v := range want {
+		if got := field(md, k); got != v {
+			t.Errorf("metadata.%s = %v, want %v", k, got, v)
+		}
+	}
+	if _, ok := field(md, "mcpAnalytics").(map[string]interface{})["capability"]; ok {
+		t.Errorf("initialize has no capability")
+	}
+}
+
+func TestMCPResponseError(t *testing.T) {
+	var m mcpInfo
+	m.applyRequest([]byte(`{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"agency://oslo"}}`))
+	m.applyResponse([]byte(`{"jsonrpc":"2.0","id":3,"error":{"code":-32002,"message":"not found"}}`))
+	md := m.metadata()
+	if md["capability"] != "RESOURCE" || md["resourceUri"] != "agency://oslo" || md["capabilityName"] != nil {
+		t.Errorf("resource request: %v", md)
+	}
+	if md["isError"] != true || md["errorCode"] != int64(-32002) {
+		t.Errorf("error response: %v", md)
 	}
 }

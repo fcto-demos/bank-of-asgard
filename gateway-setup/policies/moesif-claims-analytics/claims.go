@@ -118,11 +118,38 @@ func claimString(v interface{}) string {
 	}
 }
 
+// anonymousUser is the user_id the built-in publisher sends when the request
+// names no user; using the same value keeps Moesif's user counts comparable.
+const anonymousUser = "anonymous"
+
+// applicationIDMetadataKey is where jwt-auth (from a key manager's
+// applicationIdClaim) and api-key-auth leave the calling application's id.
+const applicationIDMetadataKey = "x-wso2-application-id"
+
+// resolveApplication finds the calling application the way the built-in
+// analytics does: api-key-auth puts its name and id in AuthContext.Properties
+// (ApplicationName, ApplicationID); jwt-auth can only supply an id, through
+// SharedContext.Metadata.
+func resolveApplication(ac *policy.AuthContext, metadata map[string]interface{}) (id, name string) {
+	for layer := ac; layer != nil && (id == "" || name == ""); layer = layer.Previous {
+		if id == "" {
+			id = layer.Properties["ApplicationID"]
+		}
+		if name == "" {
+			name = layer.Properties["ApplicationName"]
+		}
+	}
+	if id == "" {
+		id, _ = metadata[applicationIDMetadataKey].(string)
+	}
+	return id, name
+}
+
 // resolveClaims builds the metadata.claims object, plus the Moesif user and
-// company ids.
+// company ids. user_id is never empty: without a user it is "anonymous".
 func resolveClaims(cfg *config, ac *policy.AuthContext) (claims map[string]interface{}, userID, companyID string) {
 	if ac == nil {
-		return nil, "", ""
+		return nil, anonymousUser, ""
 	}
 	for _, name := range cfg.Claims {
 		if v, ok := lookupClaim(ac, name); ok {
@@ -139,6 +166,9 @@ func resolveClaims(cfg *config, ac *policy.AuthContext) (claims map[string]inter
 	}
 	if userID == "" {
 		userID = ac.Subject
+	}
+	if userID == "" {
+		userID = anonymousUser
 	}
 	if cfg.CompanyIDClaim != "" {
 		if v, ok := lookupClaim(ac, cfg.CompanyIDClaim); ok {

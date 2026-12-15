@@ -8,40 +8,51 @@ The gateway's built-in Moesif publisher (policy-engine `analytics/publishers/moe
 
 ## What an event contains
 
+The metadata uses the **same keys and nesting as the built-in event** (`aiMetadata`, `aiTokenUsage`, `applicationName`, `mcpAnalytics`, `error*`, …), so Moesif's default dashboards and any chart built on the built-in event read these events unchanged. What the built-in event doesn't have is added under new keys only. An LLM call:
+
 ```json
 {
   "request":  { "time": "…", "uri": "/boa-llm-v2/v1/messages", "verb": "POST", "api_version": "v1",
                 "ip_address": "203.0.113.9", "headers": { "User-Agent": "…" } },
   "response": { "time": "…", "status": 200, "headers": { "Content-Type": "application/json" } },
-  "user_id": "<userIdClaim, default sub>",
+  "user_id": "<userIdClaim, default sub; \"anonymous\" when there is none>",
   "company_id": "<companyIdClaim, if set>",
   "transaction_id": "<gateway request id>",
   "direction": "Incoming",
   "metadata": {
-    "source": "moesif-claims-analytics",
     "correlationId": "…", "apiId": "…", "apiName": "Bank of Asgard - LLM v2 (guardrails)",
     "apiVersion": "v1", "apiContext": "/boa-llm-v2", "apiType": "LlmProxy", "subType": "LlmProxy",
-    "projectId": "", "routeName": "…", "hour": 12, "stream": false, "isEgress": true,
-    "model": "claude-haiku-5-5", "requestedModel": "claude-haiku-5-5", "vendorName": "anthropic",
-    "promptTokens": 2, "completionTokens": 316, "totalTokens": 4318,
-    "cacheReadTokens": 4000, "cacheCreationTokens": 0, "inputTokensTotal": 4002,
-    "llmCost": 0.0004231,
+    "projectId": "", "commonName": "N/A", "isEgress": true,
+    "applicationId": "…", "applicationName": "Bank of Asgard - Transactions Agent",
+    "aiMetadata": { "model": "claude-haiku-5-5", "vendorName": "anthropic", "vendorVersion": "v1",
+                    "llmCost": 0.0004231, "requestedModel": "claude-haiku-5-5" },
+    "aiTokenUsage": { "promptTokens": 2, "completionTokens": 316, "totalTokens": 4318, "hour": 12,
+                      "cacheReadTokens": 4000, "cacheCreationTokens": 0, "inputTokensTotal": 4002 },
     "requestSize": 11149, "responseSize": 1955, "responseContentType": "application/json",
-    "duration": 2830, "backendLatency": 2480, "timeToFirstByte": 2475,
+    "backendLatency": 2480,
+    "source": "moesif-claims-analytics", "routeName": "…", "stream": false,
+    "duration": 2830, "timeToFirstByte": 2475,
     "auth": { "authenticated": true, "type": "jwt", "credentialId": "<client_id>" },
     "claims": { "org_name": "…", "act.sub": "…", "scope": "openid profile" }
   }
 }
 ```
 
+An MCP call carries `mcpAnalytics` instead of `aiMetadata`/`aiTokenUsage`, with the built-in keys: `sessionId`, `jsonRpcMethod`, `jsonRpcId`, `capability` (`TOOL`, `RESOURCE`, `PROMPT`), `capabilityName` (or `resourceUri` for resources), `clientInfo`, `serverInfo`, `isError` and `errorCode`. They are read from the JSON-RPC request and response, buffered or streamed (SSE). A response with status 400 or above adds `errorType`, `errorCode`, `errorMessage` and `error`, as the built-in event does.
+
+**Added keys** (not in the built-in event): `source`, `routeName`, `stream`, `duration`, `timeToFirstByte`, `auth`, `claims`, `aiMetadata.requestedModel`, and the cache fields in `aiTokenUsage`.
+
 How some fields differ from the built-in event:
 
-- Token fields are sent together whenever the response reports usage, zeros included. A `0` means "none", and a missing field means "not reported".
-- `promptTokens` is the provider's own figure, so its meaning depends on the vendor. Anthropic and Bedrock leave cached input out of it. OpenAI-compatible APIs and Gemini include it, so for them `cacheReadTokens` is part of `promptTokens`. For charts across vendors, use **`inputTokensTotal`**: every input token the model processed, cached or not, for every vendor.
-- `cacheReadTokens` is input read from the prompt cache. `cacheCreationTokens` is input written to it (Anthropic, Bedrock; OpenAI and Gemini don't report writes, so it is 0 for them).
-- `totalTokens` is the provider's own total, or else `inputTokensTotal` + `completionTokens`. The built-in event reports 0 for Anthropic.
-- The latencies are measured where the policy sits in the chain, not from Envoy's timestamps. `backendLatency` runs from the moment the request leaves this policy to the end of the response body, so it includes any request policies listed after this one (guardrails, for instance). `duration` covers the whole exchange as this policy sees it. `requestMediationLatency` and `responseMediationLatency` are not reported, because a policy cannot measure them.
+- **Application.** `applicationName` and `applicationId` come from the auth policy, as for the built-in event. `api-key-auth` provides both, for a key bound to an application. `jwt-auth` provides only an id, and only when the key manager sets `applicationIdClaim`.
+- **Tokens.** The token fields are sent together whenever the response reports usage, zeros included. A `0` means "none", and a missing field means "not reported"; `hour` is always there.
+- `promptTokens` is the provider's own figure, so its meaning depends on the vendor, as in the built-in event. Anthropic and Bedrock leave cached input out of it. OpenAI-compatible APIs and Gemini include it, so for them `cacheReadTokens` is part of `promptTokens`. For charts across vendors, use **`aiTokenUsage.inputTokensTotal`**: every input token the model processed, cached or not, for every vendor.
+- `cacheReadTokens` is input read from the prompt cache. `cacheCreationTokens` is input written to it (Anthropic, Bedrock; OpenAI and Gemini don't report writes, so it is 0 for them). `totalTokens` is the provider's own total, or else `inputTokensTotal` + `completionTokens`.
+- `aiMetadata.vendorName` is inferred from the response's usage block (`anthropic`, `openai-compatible`, `gemini`, `bedrock`) unless the `vendorName` parameter sets it, so it can differ from the built-in event's provider name (for Mistral, for example). `vendorVersion` is the API version, as in the built-in event.
+- **Errors.** The built-in event sorts gateway faults into categories (`AUTH`, `THROTTLED`, `TARGET_CONNECTIVITY`) using Envoy's response flags, which a policy can't see. The errors that reach this policy are the upstream's own responses. The built-in event files those as `errorType` `OTHER` and `errorMessage` `UNCLASSIFIED`, and so does this policy.
+- **Latencies.** They are measured where the policy sits in the chain, not from Envoy's timestamps. `backendLatency` runs from the moment the request leaves this policy to the end of the response body, so it includes any request policies listed after this one (guardrails, for instance). `duration` covers the whole exchange as this policy sees it. `requestMediationLatency`, `responseMediationLatency` and `responseLatency` are not sent, because a policy can't measure them.
 - `llmCost` comes from the `llm-cost` policy, when the route has it. Token usage is read from the response itself: Anthropic, OpenAI-compatible (Mistral included), Gemini and Bedrock Converse, buffered or streamed (SSE). Gzip-encoded bodies are decoded.
+- `isGuardrailHit` and `guardrailName` are not sent. A guardrail that blocks a request ends it before this policy's response phase (see [Limits](#limits)).
 - No other headers, no bodies and no `Authorization` value are ever sent. Query strings are removed from `uri`.
 
 ## Configuration
@@ -51,9 +62,9 @@ API-level parameters, set when attaching the policy:
 | Parameter | Default | Meaning |
 |---|---|---|
 | `claims` | `[]` | Claims to publish under `metadata.claims`. Dotted names reach into object claims (`act.sub`). `sub`, `iss`, `aud`, `scope`/`scp` and `jti` come from the AuthContext's typed fields. `exp`, `nbf` and `iat` are not available, because `jwt-auth` doesn't keep them. A claim the token doesn't carry is left out. |
-| `userIdClaim` | `sub` | Claim used as Moesif `user_id`. If the token doesn't carry it, the AuthContext subject is used instead. |
+| `userIdClaim` | `sub` | Claim used as Moesif `user_id`. If the token doesn't carry it, the AuthContext subject is used instead. With neither (an API key, or no auth at all), `user_id` is `anonymous`, as in the built-in event. |
 | `companyIdClaim` | none | Claim used as Moesif `company_id`, e.g. an organisation id. |
-| `vendorName` | inferred | Overrides `metadata.vendorName`. |
+| `vendorName` | inferred | Overrides `metadata.aiMetadata.vendorName`. |
 
 Gateway-wide settings live in the gateway's `config.toml`:
 
@@ -88,9 +99,9 @@ Point `docker-compose.yaml` at the new runtime and controller images and restart
 
 ## Attach it
 
-The policy goes **directly after `jwt-auth`**:
+The policy goes **directly after the API's auth policy** (`api-key-auth` or `jwt-auth`):
 
-- In the request phase it needs the AuthContext that `jwt-auth` leaves behind.
+- It needs the AuthContext that the auth policy leaves behind: claims and the user from `jwt-auth`, the application from `api-key-auth`.
 - Response policies run in reverse order, so on the way back it runs after `llm-cost` and the response guardrails, and sees the cost and the final status.
 
 Example for the v2 LLM proxy's `globalPolicies`:
@@ -107,13 +118,13 @@ Example for the v2 LLM proxy's `globalPolicies`:
 ]
 ```
 
-With API-key authentication there is no JWT. Events are still sent, but without claims and with no `user_id`.
+With API-key authentication there is no JWT. Events still carry the application the key belongs to, but no claims, and `user_id` is `anonymous`.
 
 ## Duplicate events
 
 The built-in publisher keeps sending its own event for the same request. Choose one of these:
 
-- **Separate Moesif application (recommended).** Give this policy its own `application_id`. The built-in dashboards stay as they are, and the claims events land in their own app.
+- **Separate Moesif application (recommended).** Give this policy its own `application_id`. Because the field names match, a dashboard built on the built-in event works there too: copy it to the new application.
 - **Same application.** Filter on `metadata.source = moesif-claims-analytics` (or its absence) in every chart, otherwise each call is counted twice.
 - **Suppress the built-in event for these APIs** by adding their contexts to `[collector] ignore_path_prefixes` in `config.toml`. Note that this also removes their traffic-log lines.
 

@@ -119,16 +119,26 @@ func setIfPresent(m map[string]interface{}, key string, dst *int64) {
 	}
 }
 
-// sseScanner feeds server-sent-event "data:" lines to a usage as they arrive,
-// so a streamed response is never held in memory whole. A line split across
-// chunks is carried over; one longer than maxLine is skipped.
+// sseData is the SSE handler for LLM responses: it reads usage and model from
+// the stream events that carry them.
+func (u *usage) sseData(data []byte) {
+	// Cheap pre-filter: most stream events are content deltas with nothing to read.
+	if !bytes.Contains(data, []byte(`"usage`)) && !bytes.Contains(data, []byte(`"model`)) {
+		return
+	}
+	u.applyJSON(data)
+}
+
+// sseScanner hands server-sent-event "data:" payloads (JSON objects only) to a
+// handler as they arrive, so a streamed response is never held in memory whole.
+// A line split across chunks is carried over; one longer than maxLine is skipped.
 type sseScanner struct {
 	partial  []byte
 	skipping bool
 	maxLine  int
 }
 
-func (s *sseScanner) feed(chunk []byte, u *usage) {
+func (s *sseScanner) feed(chunk []byte, onData func([]byte)) {
 	for len(chunk) > 0 {
 		i := bytes.IndexByte(chunk, '\n')
 		if i < 0 {
@@ -149,21 +159,21 @@ func (s *sseScanner) feed(chunk []byte, u *usage) {
 				line = append(s.partial, line...)
 				s.partial = nil
 			}
-			s.line(line, u)
+			s.line(line, onData)
 		}
 		chunk = chunk[i+1:]
 	}
 }
 
 // flush handles a final line that had no trailing newline.
-func (s *sseScanner) flush(u *usage) {
+func (s *sseScanner) flush(onData func([]byte)) {
 	if len(s.partial) > 0 && !s.skipping {
-		s.line(s.partial, u)
+		s.line(s.partial, onData)
 	}
 	s.partial, s.skipping = nil, false
 }
 
-func (s *sseScanner) line(line []byte, u *usage) {
+func (s *sseScanner) line(line []byte, onData func([]byte)) {
 	line = bytes.TrimRight(line, "\r")
 	data, ok := bytes.CutPrefix(line, []byte("data:"))
 	if !ok {
@@ -173,9 +183,5 @@ func (s *sseScanner) line(line []byte, u *usage) {
 	if len(data) == 0 || data[0] != '{' {
 		return // "[DONE]" and keep-alives
 	}
-	// Cheap pre-filter: most stream events are content deltas with nothing to read.
-	if !bytes.Contains(data, []byte(`"usage`)) && !bytes.Contains(data, []byte(`"model`)) {
-		return
-	}
-	u.applyJSON(data)
+	onData(data)
 }

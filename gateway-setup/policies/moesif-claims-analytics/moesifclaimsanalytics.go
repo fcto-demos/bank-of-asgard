@@ -25,6 +25,10 @@ const (
 	// llmCostKey is where llm-cost leaves the cost ("0.0000423100", USD).
 	llmCostKey = "x-llm-cost"
 
+	// sourceName marks this policy's events (metadata.source), so they can be
+	// told apart from the built-in publisher's in a shared Moesif application.
+	sourceName = "moesif-claims-analytics"
+
 	maxSSELine = 1 << 20
 )
 
@@ -86,6 +90,16 @@ type exchange struct {
 	body     bytes.Buffer
 	overflow bool
 	usage    usage
+	mcp      *mcpInfo // set for MCP APIs only
+}
+
+// onSSEData routes one streamed JSON message to whichever reader this API needs.
+func (ex *exchange) onSSEData(data []byte) {
+	if ex.mcp != nil {
+		ex.mcp.applyResponse(data)
+		return
+	}
+	ex.usage.sseData(data)
 }
 
 func stateOf(sc *policy.SharedContext, create bool) *exchange {
@@ -124,6 +138,9 @@ func (p *Policy) OnRequestHeaders(_ context.Context, reqCtx *policy.RequestHeade
 	ex.uri, _, _ = strings.Cut(path, "?") // query strings can carry credentials
 	ex.clientIP = clientIP(reqCtx.Headers)
 	ex.userAgent = first(reqCtx.Headers, "user-agent")
+	if reqCtx.SharedContext.APIKind == policy.APIKindMCP {
+		ex.mcp = &mcpInfo{sessionID: first(reqCtx.Headers, "mcp-session-id")}
+	}
 	return policy.UpstreamRequestHeaderModifications{}
 }
 
@@ -132,8 +149,16 @@ func (p *Policy) OnRequestBody(_ context.Context, reqCtx *policy.RequestContext,
 		return policy.UpstreamRequestModifications{}
 	}
 	ex := stateOf(reqCtx.SharedContext, true)
+	if reqCtx.SharedContext.APIKind == policy.APIKindMCP && ex.mcp == nil {
+		ex.mcp = &mcpInfo{}
+	}
 	if reqCtx.Body != nil && reqCtx.Body.Present {
 		ex.requestSize = len(reqCtx.Body.Content)
+		if ex.mcp != nil {
+			ex.mcp.applyRequest(reqCtx.Body.Content)
+			ex.forwarded = time.Now()
+			return policy.UpstreamRequestModifications{}
+		}
 		var req struct {
 			Model  string `json:"model"`
 			Stream bool   `json:"stream"`
@@ -158,6 +183,9 @@ func (p *Policy) OnResponseHeaders(_ context.Context, respCtx *policy.ResponseHe
 	ex.status = respCtx.ResponseStatus
 	ex.contentType = first(respCtx.ResponseHeaders, "content-type")
 	ex.contentEncoding = strings.ToLower(first(respCtx.ResponseHeaders, "content-encoding"))
+	if ex.mcp != nil && ex.mcp.sessionID == "" {
+		ex.mcp.sessionID = first(respCtx.ResponseHeaders, "mcp-session-id") // issued by initialize
+	}
 	if strings.HasPrefix(strings.ToLower(ex.contentType), "text/event-stream") {
 		ex.sse = &sseScanner{maxLine: maxSSELine}
 		ex.streamed = true
@@ -203,7 +231,7 @@ func (p *Policy) OnResponseBody(_ context.Context, respCtx *policy.ResponseConte
 func (p *Policy) consume(ex *exchange, data []byte) {
 	ex.responseSize += len(data)
 	if ex.sse != nil {
-		ex.sse.feed(data, &ex.usage)
+		ex.sse.feed(data, ex.onSSEData)
 		return
 	}
 	if ex.overflow {
@@ -220,9 +248,13 @@ func (p *Policy) consume(ex *exchange, data []byte) {
 func (p *Policy) finish(sc *policy.SharedContext, ex *exchange) {
 	delete(sc.Metadata, exchangeKey)
 	if ex.sse != nil {
-		ex.sse.flush(&ex.usage)
+		ex.sse.flush(ex.onSSEData)
 	} else if !ex.overflow && ex.body.Len() > 0 {
-		ex.usage.applyJSON(p.decoded(ex))
+		if ex.mcp != nil {
+			ex.mcp.applyResponse(p.decoded(ex))
+		} else {
+			ex.usage.applyJSON(p.decoded(ex))
+		}
 	}
 	p.publisher.enqueue(p.buildEvent(sc, ex, time.Now()))
 }
@@ -248,9 +280,15 @@ func (p *Policy) decoded(ex *exchange) []byte {
 
 // ─── Event ───────────────────────────────────────────────────────────────────
 
+// buildEvent writes the metadata under the keys and nesting the gateway's
+// built-in Moesif publisher uses (aiMetadata, aiTokenUsage, mcpAnalytics,
+// applicationName, error*, …), so existing Moesif dashboards and charts read
+// these events unchanged. What the built-in event does not have is added under
+// new keys only: source, routeName, stream, duration, timeToFirstByte, auth,
+// claims, aiMetadata.requestedModel and the aiTokenUsage cache fields.
 func (p *Policy) buildEvent(sc *policy.SharedContext, ex *exchange, end time.Time) *moesifEvent {
 	md := map[string]interface{}{
-		"source":        "moesif-claims-analytics",
+		"source":        sourceName,
 		"correlationId": sc.RequestID,
 		"apiId":         sc.APIId,
 		"apiName":       sc.APIName,
@@ -259,10 +297,28 @@ func (p *Policy) buildEvent(sc *policy.SharedContext, ex *exchange, end time.Tim
 		"apiType":       string(sc.APIKind),
 		"subType":       string(sc.APIKind),
 		"projectId":     sc.ProjectID,
+		"commonName":    "N/A", // the built-in event's constant: no client certificate
 		"requestSize":   ex.requestSize,
 		"responseSize":  ex.responseSize,
-		"hour":          ex.start.UTC().Hour(),
 		"stream":        ex.streamed,
+	}
+	if appID, appName := resolveApplication(sc.AuthContext, sc.Metadata); appID != "" || appName != "" {
+		if appID != "" {
+			md["applicationId"] = appID
+		}
+		if appName != "" {
+			md["applicationName"] = appName
+		}
+	}
+	if ex.status >= 400 {
+		// The built-in event classifies gateway faults (AUTH, THROTTLED,
+		// TARGET_CONNECTIVITY) from Envoy's response flags, which a policy cannot
+		// see. The errors that reach this policy are the upstream's own responses,
+		// which the built-in event files as OTHER / UNCLASSIFIED too.
+		md["errorType"] = "OTHER"
+		md["errorCode"] = ex.status
+		md["errorMessage"] = "UNCLASSIFIED"
+		md["error"] = map[string]interface{}{"errorCode": ex.status, "errorMessage": "UNCLASSIFIED"}
 	}
 	if p.route != "" {
 		md["routeName"] = p.route
@@ -290,37 +346,50 @@ func (p *Policy) buildEvent(sc *policy.SharedContext, ex *exchange, end time.Tim
 	isLLM := sc.APIKind == policy.APIKindLlmProxy || sc.APIKind == policy.APIKindLlmProvider
 	if isLLM {
 		md["isEgress"] = true
+		ai := map[string]interface{}{}
+		if sc.APIVersion != "" {
+			ai["vendorVersion"] = sc.APIVersion // what the built-in event reports here
+		}
 		model := ex.usage.Model
 		if model == "" {
 			model = ex.requestedModel
 		}
 		if model != "" {
-			md["model"] = model
+			ai["model"] = model
 		}
 		if ex.requestedModel != "" {
-			md["requestedModel"] = ex.requestedModel
+			ai["requestedModel"] = ex.requestedModel
 		}
 		vendor := p.cfg.VendorName
 		if vendor == "" {
 			vendor = ex.usage.Vendor
 		}
 		if vendor != "" {
-			md["vendorName"] = vendor
-		}
-		// Sent together, zeros included, whenever the response reported usage, so
-		// a 0 always means "none" and an absent field means "not reported".
-		if ex.usage.seen {
-			md["promptTokens"] = ex.usage.PromptTokens // the provider's own figure
-			md["completionTokens"] = ex.usage.CompletionTokens
-			md["totalTokens"] = ex.usage.total()
-			md["cacheReadTokens"] = ex.usage.CacheReadTokens
-			md["cacheCreationTokens"] = ex.usage.CacheCreationTokens
-			md["inputTokensTotal"] = ex.usage.inputTotal()
+			ai["vendorName"] = vendor
 		}
 		if raw, ok := sc.Metadata[llmCostKey]; ok {
 			if cost, ok := toFloat(raw); ok {
-				md["llmCost"] = cost
+				ai["llmCost"] = cost
 			}
+		}
+		md["aiMetadata"] = ai
+
+		tokens := map[string]interface{}{"hour": ex.start.UTC().Hour()}
+		// Sent together, zeros included, whenever the response reported usage, so
+		// a 0 always means "none" and an absent field means "not reported".
+		if ex.usage.seen {
+			tokens["promptTokens"] = ex.usage.PromptTokens // the provider's own figure
+			tokens["completionTokens"] = ex.usage.CompletionTokens
+			tokens["totalTokens"] = ex.usage.total()
+			tokens["cacheReadTokens"] = ex.usage.CacheReadTokens
+			tokens["cacheCreationTokens"] = ex.usage.CacheCreationTokens
+			tokens["inputTokensTotal"] = ex.usage.inputTotal()
+		}
+		md["aiTokenUsage"] = tokens
+	}
+	if ex.mcp != nil {
+		if mcp := ex.mcp.metadata(); mcp != nil {
+			md["mcpAnalytics"] = mcp
 		}
 	}
 
