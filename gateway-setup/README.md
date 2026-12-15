@@ -1,6 +1,6 @@
-# Installing Bank of Asgard on an existing WSO2 AI Gateway
+# Installing Bank of Asgard on an existing Choreo AI Gateway
 
-`gateway-setup/` provisions everything Bank of Asgard needs on a WSO2 AI Gateway you already run, through the AI Workspace control plane (Platform API). One command creates the LLM proxies, guardrails, applications, API keys, the agencies MCP proxy and the transactions REST API, deploys them to the gateways you name, checks that each one answers, and writes the matching settings for each agent. It can also create the Savings Goals Agent's A2A agent proxy. That one goes onto a standalone gateway through its controller REST API, since AI Workspace can't manage A2A gateways yet.
+`gateway-setup/` provisions everything Bank of Asgard needs on a Choreo AI Gateway you already run, through the AI Workspace control plane (Platform API). One command creates the LLM proxies, guardrails, applications, API keys, the agencies MCP proxy and the transactions REST API, deploys them to the gateways you name, checks that each one answers, and writes the matching settings for each agent. It can also create the Savings Goals Agent's A2A agent proxy. That one goes onto a standalone gateway through its controller REST API, since AI Workspace can't manage A2A gateways yet.
 
 It is plain Python 3 (standard library only, Python 3.9+): nothing to install.
 
@@ -16,9 +16,9 @@ All ids and contexts start with `RESOURCE_PREFIX` (default `boa`), and everythin
 | Applications | `boa-transactions-agent`, `boa-savings-goals-agent`, `boa-tax-agent` | — | One per service, each with its own API keys |
 | MCP proxy | `boa-agencies-mcp` at `/boa-agencies` | MCP gateways | `agencies-mcp-server` (Streamable HTTP, `/mcp`): `MCP_GATEWAY_URL` |
 | Agent proxy (A2A) | `boa-savings-agent` at `/boa-savings` | the A2A gateway (its controller, not AI Workspace) | `savings-goals-agent` over A2A 1.0, JSON-RPC at `/boa-savings` and HTTP+JSON at `/boa-savings/v1`, Agent Card in passthrough mode: `SAVINGS_AGENT_A2A_URL` |
-| REST API | `boa-transactions-api` at `/boa-transactions` | API gateways | `transactions-api`, all operations of `transactions-api/openapi.yaml`: `TRANSACTIONS_API_BASE_URL` |
+| REST API | `boa-transactions-api` at `/boa-transactions` | API gateways | `transactions-api`, all operations of `transactions-api/openapi.yaml`. Called by the transactions agent (`TRANSACTIONS_API_BASE_URL`), `server` (`TRANSACTIONS_API_URL`) and the durable digest agent (`transactionsApiUrl`). |
 
-LLM, MCP and API traffic can go to different gateways, and each list can name several gateways. The agents are pointed at the first gateway of each list.
+LLM, MCP and API traffic can go to different gateways, and each list can name several gateways. The agents are pointed at the first gateway of each list. An MCP gateway handles REST APIs too, so `API_GATEWAY_IDS` can name the same gateway as `MCP_GATEWAY_IDS`: the transactions API's calls then show up in that gateway's analytics alongside the MCP traffic.
 
 ### Agent proxy (A2A)
 
@@ -56,7 +56,7 @@ Applied in this order. `V2_GUARDRAILS` picks which ones; their exact parameters 
 
 The installer configures resources. It does not build gateway images or edit gateway configuration, so the gateway has to bring the following.
 
-**1. WSO2 AI Gateway 1.2 or later, managed by AI Workspace.** Each gateway must be registered and active in the control plane. You need an AI Workspace admin login.
+**1. Choreo AI Gateway 1.2 or later, managed by AI Workspace.** Each gateway must be registered and active in the control plane. You need an AI Workspace admin login.
 
 **2. A gateway image with these policies.** `--check` reads each gateway's policy manifest and reports any that are missing.
 
@@ -120,8 +120,15 @@ Useful options:
 | `transactions-agent` | `GATEWAY_BASE_URL`, `GATEWAY_BASE_URL_SECURED`, `GATEWAY_AUTH_MODE`, `GATEWAY_API_KEY`, `GATEWAY_API_KEY_SECURED`, `MCP_GATEWAY_ENABLED`, `MCP_GATEWAY_URL`, `SAVINGS_AGENT_A2A_URL`, `TRANSACTIONS_API_BASE_URL` |
 | `savings-goals-agent`, `tax-agent` | `GATEWAY_BASE_URL`, `GATEWAY_AUTH_MODE`, `GATEWAY_API_KEY` |
 | `server` | `TRANSACTIONS_API_URL` |
+| `transactions-api` | `DPOP_PUBLIC_BASE_URL` |
 
 Each file's previous version is kept as `<file>.gateway.bak`.
+
+`--write-env` writes every service's LLM settings too, from `out/state.json`. If you have changed keys by hand since the last full install, run `--only api` without `--write-env` and set the REST API's values yourself, from `gateway-setup/out/<service>.env`.
+
+The durable digest agent reads a TOML file, which neither the snippets nor `--write-env` cover. The installer prints the line to set in `durable-digest-agent/config.toml`: `transactionsApiUrl = "<gateway URL>/boa-transactions"`.
+
+`DPOP_PUBLIC_BASE_URL` is needed because the digest agent calls `/spending/summary` with a DPoP-bound token. Each DPoP proof names the URL the client called. Behind the gateway that is the gateway's URL, which the backend can't see for itself. Once it is set, a DPoP call made straight to port 8010 is refused; remove the setting to go back to direct calls.
 
 If the gateway uses a self-signed certificate, add `SSL_CERT_FILE=<its CA>` to the agents' `.env` files.
 
@@ -130,7 +137,7 @@ If the gateway uses a self-signed certificate, add `SSL_CERT_FILE=<its CA>` to t
 - **`AGENT_AUTH_MODE=apikey` (default).** Each proxy requires `X-API-Key`. The installer issues one key per service and per proxy and links each key to the service's application, so the gateway's analytics attribute traffic per agent. The transactions agent gets separate v1 and v2 keys.
 - **`AGENT_AUTH_MODE=oauth`.** The proxies carry `jwt-auth` against `JWT_KEY_MANAGER`. The agents keep fetching client-credentials tokens: set `GATEWAY_TOKEN_ENDPOINT`, `GATEWAY_CLIENT_ID` and `GATEWAY_CLIENT_SECRET` from an application in that identity provider.
 
-For MCP, A2A and the REST API, the gateway forwards the caller's own token by default (`MCP_AUTH=passthrough`, `A2A_AUTH=passthrough`, `API_AUTH=passthrough`), and `agencies-mcp-server`, `savings-goals-agent` and `transactions-api` validate it as they always do. Set `mcp-auth` or `jwt-auth` to have the gateway validate it as well. With `A2A_AUTH=jwt-auth`, `JWT_AUDIENCES` (if set) must include `SAVINGS_AGENT_CLIENT_ID`: that's the audience of the Coordinator's token for the Savings Agent. The `JWT_KEY_MANAGER` it names must also be defined in the A2A gateway's own `config.toml`, which is a separate gateway.
+For MCP, A2A and the REST API, the gateway forwards the caller's own token by default (`MCP_AUTH=passthrough`, `A2A_AUTH=passthrough`, `API_AUTH=passthrough`), and `agencies-mcp-server`, `savings-goals-agent` and `transactions-api` validate it as they always do. Set `mcp-auth` or `jwt-auth` to have the gateway validate it as well. With passthrough, the gateway records each call (path, status, latency) but not who made it, because it never reads the token. `API_AUTH=jwt-auth` doesn't work with `transactions-api` yet. `jwt-auth` forwards the token to the backend in `x-forwarded-authorization` instead of `Authorization` unless `forwardedTokenHeader` says otherwise. It also expects the `Bearer` scheme, while `/spending/summary` uses `DPoP`. Keep `API_AUTH=passthrough` for now. With `A2A_AUTH=jwt-auth`, `JWT_AUDIENCES` (if set) must include `SAVINGS_AGENT_CLIENT_ID`: that's the audience of the Coordinator's token for the Savings Agent. The `JWT_KEY_MANAGER` it names must also be defined in the A2A gateway's own `config.toml`, which is a separate gateway.
 
 ## Verify
 
@@ -202,7 +209,9 @@ Every other proxy routed through that provider (other projects' too) needs the s
 
 ## Moesif analytics with JWT claims (optional)
 
-The gateway's built-in Moesif publisher sends a fixed set of metadata and drops the caller's JWT claims. [policies/moesif-claims-analytics/](policies/moesif-claims-analytics/README.md) is a custom policy that sends its own Moesif event per request: the same request/response facts (model, tokens, cost, sizes, latencies) plus the claims you list (for example `org_name`, `act.sub`). `user_id` and `company_id` can each come from a claim. It has to be built into the gateway image (`filePath` entry in `build.yaml`), configured in the gateway's `config.toml`, and attached directly after `jwt-auth`, so it needs `AUTH_MODE=jwt`. The installer doesn't attach it yet. Its README covers the build, the attachment and how to avoid counting each call twice in Moesif.
+The gateway's built-in Moesif publisher sends a fixed set of metadata and drops the caller's JWT claims. [policies/moesif-claims-analytics/](policies/moesif-claims-analytics/README.md) is a custom policy that sends its own Moesif event per request. The event has the same request/response facts as the built-in one (application, model, tokens, cost, sizes, latencies, errors, MCP analytics), under the same metadata keys, so existing Moesif dashboards read it unchanged. It adds prompt-cache token counts and the claims you list (for example `org_name`, `act.sub`). `user_id` and `company_id` can each come from a claim. It has to be built into the gateway image (`filePath` entry in `build.yaml`), configured in the gateway's `config.toml`, and attached directly after the API's auth policy (`api-key-auth` or `jwt-auth`). Claims need `AUTH_MODE=jwt`; with API keys the events carry the key's application but no claims. The installer doesn't attach it yet. Its README covers the build, the attachment and how to avoid counting each call twice in Moesif.
+
+[moesif-dashboard/](moesif-dashboard/README.md) turns those events into a shareable agent usage page. Pick an agent and see its calls, LLM calls, tokens by type, cost and per-user consumption. Build it with `python3 gateway-setup/moesif-dashboard/agent_dashboard.py --from -7d`, with a Moesif Management API key in `MOESIF_MANAGEMENT_TOKEN`, or with `--sample` to try it without Moesif.
 
 ## Remove
 

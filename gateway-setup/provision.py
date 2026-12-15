@@ -1187,6 +1187,9 @@ def service_settings(state: dict) -> dict[str, dict[str, str]]:
         out[consumer] = values
     if state.get("api"):
         out["server"] = {"TRANSACTIONS_API_URL": state["api"]["url"]}
+        # DPoP proofs name the URL the client called (htu): behind the gateway that is the
+        # gateway's URL for the API, which the backend can't see, so it is told it.
+        out["transactions-api"] = {"DPOP_PUBLIC_BASE_URL": state["api"]["url"]}
     return out
 
 
@@ -1281,6 +1284,10 @@ def write_agent_settings(state: dict, args: argparse.Namespace) -> None:
     write_snippets(settings)
     if args.write_env:
         write_env(settings, args.env_file)
+    if state.get("api"):
+        # A TOML file, so neither the snippets nor --write-env cover it.
+        print("### set by hand: durable-digest-agent/config.toml")
+        print(f'  transactionsApiUrl = "{state["api"]["url"]}"')
 
 
 def install(parts: list[str], rotate_keys: bool) -> dict:
