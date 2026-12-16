@@ -116,12 +116,14 @@
             },
             "description": "Returns the name and version of the API. No authentication required.",
             "url": {
-              "raw": "{{BASE_URL}}/",
+              "raw": "{{BASE_URL}}/info",
               "protocol": "",
               "host": [
-                "{{BASE_URL}}/"
+                "{{BASE_URL}}"
               ],
-              "path": [],
+              "path": [
+                "info"
+              ],
               "query": [],
               "variable": []
             }

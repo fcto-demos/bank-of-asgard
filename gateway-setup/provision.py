@@ -48,15 +48,37 @@ PARTS = ("llm", "mcp", "a2a", "api")
 
 LLM_PROVIDER = setting("LLM_PROVIDER", "anthropic").lower()
 EXISTING_PROVIDER_ID = setting("EXISTING_LLM_PROVIDER_ID")
+# How agents authenticate to the LLM proxies: apikey | oauth (jwt-auth only) | mixed (a
+# request with an Authorization header goes to jwt-auth, any other to api-key-auth: for moving
+# agents to tokens one at a time).
 AUTH_MODE = setting("AGENT_AUTH_MODE", "apikey").lower()
 JWT_KEY_MANAGER = setting("JWT_KEY_MANAGER")
 JWT_AUDIENCES = setting_list("JWT_AUDIENCES")
+# Tokens need one of these audiences to call the LLM proxies: an audience the IdP adds only to
+# the agents' apps (e.g. llm_gateway), so only agents can call the LLM. LLM_SCOPE is optional:
+# when set, every token must also carry it.
+LLM_JWT_AUDIENCES = setting_list("LLM_JWT_AUDIENCES")
+LLM_SCOPE = setting("LLM_SCOPE")
+# Claims moesif-claims-analytics publishes for LLM calls, e.g. act.sub,client_id. Empty: the
+# policy isn't attached to the LLM proxies.
+LLM_ANALYTICS_CLAIMS = setting_list("LLM_ANALYTICS_CLAIMS")
+LLM_TOKEN_MODES = ("oauth", "mixed")
+API_KEY_HEADER = "X-API-Key"
+# Policy conditions see header names lower-cased (see resources.json's x-boa-message conditions).
+# Mixed mode routes on Authorization, not on the key header. Routing on the key header failed on
+# AI Gateway 1.2.x (2026-12-16): valid keys passed api-key-auth, then jwt-auth refused them,
+# most likely because api-key-auth removes the key header after checking it.
+BEARER_PRESENT = "'authorization' in request.Headers"
 MCP_AUTH = setting("MCP_AUTH", "passthrough").lower()
 # off | jev — screen the agencies MCP server's tool results for prompt injection before the
 # agent reads them (typesafe-jev-mcp-tool-result-screening; the poisoned-result demo).
 MCP_RESULT_SCREENING = setting("MCP_RESULT_SCREENING", "off").lower()
 JEV_RESULT_SCREENING_POLICY = "typesafe-jev-mcp-tool-result-screening"
 API_AUTH = setting("API_AUTH", "passthrough").lower()
+# Claims the moesif-claims-analytics policy publishes for the REST API's callers, e.g.
+# act.sub,client_id. Empty: the policy isn't attached. Needs API_AUTH=jwt-auth.
+API_ANALYTICS_CLAIMS = setting_list("API_ANALYTICS_CLAIMS")
+CLAIMS_ANALYTICS_POLICY = "moesif-claims-analytics"
 V2_GUARDRAILS = setting_list("V2_GUARDRAILS") or list(CATALOGUE["guardrailOrder"])
 PROXY_LLM_COST = pa.setting_bool("PROXY_LLM_COST", True)
 # Header carrying the provider's own key, which only the proxies hold (see install_provider).
@@ -133,20 +155,52 @@ def _llm_settings_errors() -> list[str]:
     elif not EXISTING_PROVIDER_ID and not setting(PROVIDER["secretVar"]):
         errors.append(f"{PROVIDER['secretVar']} is not set (needed to create the {LLM_PROVIDER} "
                       f"provider) — or set EXISTING_LLM_PROVIDER_ID to reuse one")
-    if AUTH_MODE not in ("apikey", "oauth"):
-        errors.append(f"AGENT_AUTH_MODE={AUTH_MODE!r} — use 'apikey' or 'oauth'")
+    if AUTH_MODE not in ("apikey", *LLM_TOKEN_MODES):
+        errors.append(f"AGENT_AUTH_MODE={AUTH_MODE!r} — use 'apikey', 'oauth' or 'mixed'")
+    if AUTH_MODE in LLM_TOKEN_MODES and not LLM_JWT_AUDIENCES:
+        errors.append(f"LLM_JWT_AUDIENCES is not set — AGENT_AUTH_MODE={AUTH_MODE} checks the "
+                      "token's aud: list the audience the IdP adds to the agents' tokens only")
+    if LLM_SCOPE and AUTH_MODE not in LLM_TOKEN_MODES:
+        errors.append("LLM_SCOPE needs AGENT_AUTH_MODE=oauth or mixed: an API key carries no scope")
+    if LLM_ANALYTICS_CLAIMS and AUTH_MODE not in LLM_TOKEN_MODES:
+        errors.append("LLM_ANALYTICS_CLAIMS needs AGENT_AUTH_MODE=oauth or mixed: an API key "
+                      "carries no claims")
     unknown = [g for g in V2_GUARDRAILS if g not in CATALOGUE["guardrails"]]
     if unknown:
         errors.append(f"V2_GUARDRAILS has unknown entries {unknown} — known: {CATALOGUE['guardrailOrder']}")
     if "content-safety" in V2_GUARDRAILS and \
             CONTENT_SAFETY not in CATALOGUE["guardrails"]["content-safety"]["variants"]:
         errors.append(f"CONTENT_SAFETY={CONTENT_SAFETY!r} — use 'azure' or 'bedrock'")
+    return errors + (_provider_operation_errors() if PROVIDER and not unknown else [])
+
+
+def _provider_operation_errors() -> list[str]:
+    """The provider's API definition file exists, and it has every operation the chosen
+    guardrails go on."""
+    errors = []
+    if PROVIDER.get("openapi") and not (pa.HERE / PROVIDER["openapi"]).is_file():
+        errors.append(f"resources.json: {LLM_PROVIDER} openapi file {PROVIDER['openapi']!r} is missing")
+    if PROVIDER.get("operations"):
+        missing = {CATALOGUE["guardrails"][g].get("operation", "messages") for g in V2_GUARDRAILS} \
+            - set(PROVIDER["operations"])
+        if missing:
+            errors.append(f"resources.json: {LLM_PROVIDER} has no operations {sorted(missing)}, "
+                          "which V2_GUARDRAILS entries name")
     return errors
 
 
 def aiw_parts(parts: list[str]) -> list[str]:
     """The parts installed through AI Workspace — all but a2a."""
     return [p for p in parts if p in GATEWAYS]
+
+
+def _api_settings_errors() -> list[str]:
+    if API_AUTH not in ("passthrough", "jwt-auth"):
+        return [f"API_AUTH={API_AUTH!r} — use 'passthrough' or 'jwt-auth'"]
+    if API_ANALYTICS_CLAIMS and API_AUTH != "jwt-auth":
+        return ["API_ANALYTICS_CLAIMS needs API_AUTH=jwt-auth: with passthrough the gateway "
+                "never reads the token, so there are no claims to publish"]
+    return []
 
 
 def settings_errors(parts: list[str]) -> list[str]:
@@ -164,9 +218,9 @@ def settings_errors(parts: list[str]) -> list[str]:
         errors.append(f"MCP_RESULT_SCREENING={MCP_RESULT_SCREENING!r} — use 'off' or 'jev'")
     if "a2a" in parts:
         errors += a2a.settings_errors()
-    if "api" in parts and API_AUTH not in ("passthrough", "jwt-auth"):
-        errors.append(f"API_AUTH={API_AUTH!r} — use 'passthrough' or 'jwt-auth'")
-    needs_km = (("llm" in parts and AUTH_MODE == "oauth") or ("mcp" in parts and MCP_AUTH == "mcp-auth")
+    if "api" in parts:
+        errors += _api_settings_errors()
+    needs_km = (("llm" in parts and AUTH_MODE in LLM_TOKEN_MODES) or ("mcp" in parts and MCP_AUTH == "mcp-auth")
                 or ("a2a" in parts and a2a.AUTH == "jwt-auth") or ("api" in parts and API_AUTH == "jwt-auth"))
     if needs_km and not JWT_KEY_MANAGER:
         errors.append("JWT_KEY_MANAGER is not set — the name of the jwt-auth key manager in the "
@@ -174,21 +228,76 @@ def settings_errors(parts: list[str]) -> list[str]:
     return errors
 
 
-def guardrail_policies() -> list[dict]:
-    """The v2 proxy's guardrail chain, in resources.json's guardrailOrder."""
+def guardrail_entries() -> list[tuple[str, dict]]:
+    """The v2 proxy's guardrail chain, in resources.json's guardrailOrder, each with the
+    provider operation it belongs on ("messages" unless the entry names another)."""
     chain = []
     for name in CATALOGUE["guardrailOrder"]:
         if name not in V2_GUARDRAILS:
             continue
         spec = CATALOGUE["guardrails"][name]
+        operation = spec.get("operation", "messages")
         if "variants" in spec:
             spec = spec["variants"][CONTENT_SAFETY]
         policy = {"name": spec["policy"], "version": spec["version"],
                   "params": _fill(copy.deepcopy(spec["params"]), {"{contentPath}": PROVIDER["contentPath"]})}
         if spec.get("executionCondition"):
             policy["executionCondition"] = spec["executionCondition"]
-        chain.append(policy)
+        chain.append((operation, policy))
     return chain
+
+
+def guardrail_policies() -> list[dict]:
+    return [policy for _, policy in guardrail_entries()]
+
+
+def operation_policy(operation: dict, policy: dict) -> dict:
+    """One policy on one operation, in the Platform API's operationPolicies form: the params
+    move into the path entry. The condition stays on the policy, as in globalPolicies: on the
+    path entry the Platform API dropped it without an error (AI Gateway 1.2.x, 2026-12-16)."""
+    path: dict[str, Any] = {"path": operation["path"], "methods": operation["methods"],
+                            "params": policy.get("params", {})}
+    entry: dict[str, Any] = {"name": policy["name"], "version": policy["version"], "paths": [path]}
+    if policy.get("executionCondition"):
+        entry["executionCondition"] = policy["executionCondition"]
+    return entry
+
+
+def proxy_policies(version: str) -> tuple[list[dict], list[dict]]:
+    """(globalPolicies, operationPolicies) of one LLM proxy.
+
+    Authentication, claims analytics and llm-cost go on the whole proxy: every call must be
+    authenticated and attributed. The guardrails, the prompt decorator and the logs go on the
+    operations of the provider (resources.json `operations`), mostly POST /v1/messages:
+    on the whole proxy they also ran on calls without a body, and GET /v1/models failed at
+    prompt-decorator ("Empty request body"). A provider without `operations` keeps the
+    whole chain on the proxy."""
+    guards = guardrail_entries() if version == "v2" else []
+    operations = PROVIDER.get("operations")
+    if not operations:
+        chain = [*llm_auth_policies(), *(policy for _, policy in guards)]
+        return (with_llm_cost(chain) if PROXY_LLM_COST else chain), []
+    chain = llm_auth_policies()
+    if PROXY_LLM_COST:
+        chain = with_llm_cost(chain)
+    return chain, [operation_policy(operations[op], policy) for op, policy in guards]
+
+
+def _chain_summary(operations: dict) -> dict[str, list[str]]:
+    """v2's policy names, by where they go: the whole proxy, or each operation."""
+    global_policies, operation_policies = proxy_policies("v2")
+    summary = {"proxy": [p["name"] for p in global_policies]}
+    for pol in operation_policies:
+        for path in pol["paths"]:
+            summary.setdefault(f"{'/'.join(path['methods'])} {path['path']}", []).append(pol["name"])
+    return summary if operations else {"proxy": summary["proxy"]}
+
+
+def provider_openapi() -> str:
+    """The provider's API definition (resources.json `openapi`, a file next to it), sent as is
+    with the provider and both proxies so the gateway lists their operations. "" if none."""
+    name = PROVIDER.get("openapi")
+    return (pa.HERE / name).read_text() if name else ""
 
 
 def with_llm_cost(policies: list[dict]) -> list[dict]:
@@ -196,7 +305,8 @@ def with_llm_cost(policies: list[dict]) -> list[dict]:
     and before a trailing response log (so the log shows the cost). On the proxy, not only
     the provider: the provider's own llm-cost runs on the request the proxy forwards to it,
     and its result never reaches the proxy — a budget (llm-cost-based-ratelimit) on the
-    proxy reads the cost computed in the proxy's own chain."""
+    proxy reads the cost computed in the proxy's own chain. When the guardrails go on the
+    provider's operations (proxy_policies), it simply ends the proxy-wide chain."""
     cost = {"name": "llm-cost", "version": "v1", "params": {}}
     if policies and policies[-1]["name"] == "log-message":
         return [*policies[:-1], cost, policies[-1]]
@@ -210,16 +320,47 @@ def jwt_auth_policy() -> dict:
     return {"name": "jwt-auth", "version": "v1", "params": params}
 
 
+def llm_auth_policies() -> list[dict]:
+    """The LLM proxies' auth policies, first in the chain. apikey mode has none here: the
+    proxy's security block turns on api-key-auth. With tokens, jwt-auth requires the agents'
+    audience (and LLM_SCOPE, when set), and never forwards the token: its default copies it to
+    x-forwarded-authorization, which would reach the provider. In mixed mode each request
+    meets one of the two, chosen by the Authorization header; with neither, api-key-auth
+    refuses it."""
+    if AUTH_MODE not in LLM_TOKEN_MODES:
+        return []
+    jwt: dict[str, Any] = {"name": "jwt-auth", "version": "v1", "params": {
+        "issuers": [JWT_KEY_MANAGER], "audiences": LLM_JWT_AUDIENCES, "forwardToken": False}}
+    if LLM_SCOPE:
+        jwt["params"]["scopes"] = {"allOf": [LLM_SCOPE]}
+    policies = [jwt]
+    if AUTH_MODE == "mixed":
+        jwt["executionCondition"] = BEARER_PRESENT
+        policies.insert(0, {"name": "api-key-auth", "version": "v1", "executionCondition": f"!({BEARER_PRESENT})",
+                            "params": {"key": API_KEY_HEADER, "in": "header"}})
+    if LLM_ANALYTICS_CLAIMS:
+        policies.append({"name": CLAIMS_ANALYTICS_POLICY, "version": "v0",
+                         "params": {"claims": LLM_ANALYTICS_CLAIMS}})
+    return policies
+
+
+def uses_api_keys() -> bool:
+    """Whether agents still call the LLM proxies with keys, so the installer issues them."""
+    return AUTH_MODE in ("apikey", "mixed")
+
+
 def required_policies(part: str) -> set[str]:
     """Policies the gateway image must contain for one part of the install."""
     if part == "llm":
-        needed = {"api-key-auth"} if AUTH_MODE == "apikey" else {"jwt-auth"}
+        needed = {p["name"] for p in llm_auth_policies()} or {"api-key-auth"}
         if not EXISTING_PROVIDER_ID or PROXY_LLM_COST:
             needed.add("llm-cost")
         return needed | {p["name"] for p in guardrail_policies()}
     if part == "mcp":
         return {p["name"] for p in mcp_policies()}
-    return {"jwt-auth"} if API_AUTH == "jwt-auth" else set()
+    if API_AUTH != "jwt-auth":
+        return set()
+    return {"jwt-auth"} | ({CLAIMS_ANALYTICS_POLICY} if API_ANALYTICS_CLAIMS else set())
 
 
 def planned_resources(parts: list[str]) -> list[tuple[str, str, str | None]]:
@@ -368,12 +509,29 @@ def _check_policies(gateway_id: str, needed: set[str]) -> int:
     return len(missing)
 
 
+def probe_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Headers every probe needs for the provider's API (Anthropic: anthropic-version, without
+    which it answers 400 to everything), plus `extra`."""
+    return {**PROVIDER.get("probeHeaders", {}), **(extra or {})}
+
+
+def models_probe(url: str, context: str, headers: dict[str, str] | None = None) -> tuple[str, int, Any]:
+    """A credential check that costs no tokens: GET the provider's model list through a route
+    (200 = the gateway and the upstream key both accepted it). Providers without a models
+    path in resources.json fall back to the message probe. On a route with prompt-decorator
+    the GET fails after the key checks (500 PROMPT_DECORATOR_ERROR, "Empty request body"), so
+    it still tells whether the key passed, but not whether the upstream answered."""
+    if PROVIDER.get("modelsPath"):
+        return pa.probe("GET", f"{url}{context}{PROVIDER['modelsPath']}", None, probe_headers(headers))
+    return pa.probe("POST", f"{url}{context}{PROVIDER['probePath']}",
+                    _fill(copy.deepcopy(PROVIDER["probeBody"]), {"{text}": "ping"}), probe_headers(headers))
+
+
 def provider_is_open(url: str, context: str) -> bool:
     """Does the provider's own route answer without any credential? Proxy traffic is
     routed through it, so the installer leaves its access open (allow_all, no security) —
     which also lets anyone who reaches the gateway call the LLM on the stored upstream key."""
-    verdict, status, _ = pa.probe("POST", f"{url}{context}{PROVIDER['probePath']}",
-                                  _fill(copy.deepcopy(PROVIDER["probeBody"]), {"{text}": "ping"}))
+    verdict, status, _ = models_probe(url, context)
     return verdict == "live" and status not in (401, 403)
 
 
@@ -458,7 +616,10 @@ def check(parts: list[str], create_project: bool = False, force: bool = False) -
     problems += _check_gateways(aiw_parts(parts))
     if "llm" in parts:
         problems += _check_provider()
-        print(f"  v2 chain   {', '.join(p['name'] for p in guardrail_policies()) or '(none)'}")
+        operations = PROVIDER.get("operations") or {}
+        for scope, names in _chain_summary(operations).items():
+            print(f"  v2 chain   {scope}: {', '.join(names) or '(none)'}")
+        print(f"  openapi    {PROVIDER.get('openapi') or '(none)'}")
         print(f"  auth       agents -> LLM proxies: {AUTH_MODE}")
     if "mcp" in parts:
         print(f"  mcp        upstream {AGENCIES_MCP_UPSTREAM} (auth: {MCP_AUTH}, "
@@ -491,7 +652,7 @@ def llm_probe(url: str, context: str, key: str | None = None, text: str = "ping"
     (transactions-agent/app/gateway.py, message_kind): user-text for a text probe,
     tool-result for the tool-turn probe."""
     payload = body if body is not None else _fill(copy.deepcopy(PROVIDER["probeBody"]), {"{text}": text})
-    headers = {"x-boa-message": "tool-result" if body is not None else "user-text"}
+    headers = probe_headers({"x-boa-message": "tool-result" if body is not None else "user-text"})
     if key:
         headers["X-API-Key"] = key
     return pa.probe("POST", f"{url}{context}{PROVIDER['probePath']}", payload, headers)
@@ -512,9 +673,7 @@ def ensure_provider_key(state: dict, url: str, context: str, rotate: bool) -> st
     state.json and reused while the provider still accepts it; a fresh one revokes the
     previous ones — the proxies are redeployed with it right after."""
     def accepted(key: str) -> bool:
-        verdict, status, _ = pa.probe("POST", f"{url}{context}{PROVIDER['probePath']}",
-                                      _fill(copy.deepcopy(PROVIDER["probeBody"]), {"{text}": "ping"}),
-                                      {PROVIDER_KEY_HEADER: key})
+        verdict, status, _ = models_probe(url, context, {PROVIDER_KEY_HEADER: key})
         return verdict != "key-rejected" and status != 401
 
     stored = state.get("providerKey")
@@ -575,7 +734,7 @@ def install_provider(state: dict, rotate: bool) -> str | None:
         # Once here rather than per proxy: proxy traffic always passes through the
         # provider's own context on its way upstream.
         "globalPolicies": [{"name": "llm-cost", "version": "v1", "params": {}}],
-        "operationPolicies": [], "policies": [], "openapi": "",
+        "operationPolicies": [], "policies": [], "openapi": provider_openapi(),
         # Not deny_all: every proxy's traffic is routed through this context, so deny_all
         # would 404 the proxies too. Instead the provider requires its own key, which only
         # the proxies hold (in their provider auth, from a gateway secret): without it,
@@ -614,20 +773,16 @@ def ensure_provider_secret(proxy_id: str, provider_key: str) -> str:
     return f'{{{{ secret "{secret_id}" }}}}'
 
 
-def install_proxy(version: str, provider_key: str | None) -> None:
+def proxy_payload(version: str, provider_auth_value: str | None) -> dict:
+    """One LLM proxy's definition. provider_auth_value is the secret reference to the
+    provider key (None: no provider auth)."""
     proxy = PROXIES[version]
-    print(f"### LLM proxy {proxy['id']} ({proxy['context']})")
-    policies = guardrail_policies() if version == "v2" else []
-    if AUTH_MODE == "oauth":
-        policies = [jwt_auth_policy(), *policies]
-    if PROXY_LLM_COST:
-        policies = with_llm_cost(policies)
+    global_policies, operation_policies = proxy_policies(version)
     provider: dict[str, Any] = {"id": PROVIDER_ID}
-    if provider_key:
-        provider["auth"] = {"type": "api-key", "header": PROVIDER_KEY_HEADER,
-                            "value": ensure_provider_secret(proxy["id"], provider_key)}
-    api_key_on = AUTH_MODE == "apikey"
-    pa.upsert("llm-proxies", {
+    if provider_auth_value:
+        provider["auth"] = {"type": "api-key", "header": PROVIDER_KEY_HEADER, "value": provider_auth_value}
+    api_key_on = AUTH_MODE == "apikey"  # mixed puts api-key-auth in the chain, with a condition
+    return {
         "id": proxy["id"],
         "displayName": proxy["displayName"],
         "description": ("Passthrough: no guardrails. " if version == "v1" else
@@ -637,12 +792,19 @@ def install_proxy(version: str, provider_key: str | None) -> None:
         "projectId": PROJECT_ID,
         "context": proxy["context"],
         "provider": provider,
-        "globalPolicies": policies,
-        "operationPolicies": [],
+        "globalPolicies": global_policies,
+        "operationPolicies": operation_policies,
         "policies": [],
-        "openapi": "",
-        "security": {"enabled": api_key_on, "apiKey": {"enabled": api_key_on, "key": "X-API-Key", "in": "header"}},
-    }, "proxy")
+        "openapi": provider_openapi(),
+        "security": {"enabled": api_key_on, "apiKey": {"enabled": api_key_on, "key": API_KEY_HEADER, "in": "header"}},
+    }
+
+
+def install_proxy(version: str, provider_key: str | None) -> None:
+    proxy = PROXIES[version]
+    print(f"### LLM proxy {proxy['id']} ({proxy['context']})")
+    auth_value = ensure_provider_secret(proxy["id"], provider_key) if provider_key else None
+    pa.upsert("llm-proxies", proxy_payload(version, auth_value), "proxy")
     for gid, url in gateway_urls("llm").items():
         pa.deploy("llm-proxies", proxy["id"], gid,
                   route_live_check(partial(llm_probe, url, proxy["context"])))
@@ -753,7 +915,7 @@ def install_llm(state: dict, rotate: bool) -> None:
     print("### applications")
     for consumer in CONSUMERS:
         ensure_app(consumer)
-    if AUTH_MODE == "apikey":
+    if uses_api_keys():
         print("### API keys")
         ensure_keys(state, rotate)
     url = primary_url("llm")
@@ -830,18 +992,57 @@ def install_a2a(state: dict) -> None:
     save_state(state)
 
 
-def openapi_operations(spec: Path) -> list[dict]:
-    """The operations of transactions-api/openapi.yaml, read with two regexes so the
-    installer needs no YAML library: path keys at 2-space indent, methods at 4."""
-    operations, path = [], None
+def openapi_operations(spec: Path) -> list[tuple[dict, str]]:
+    """The operations of transactions-api/openapi.yaml to publish on the gateway, each with
+    the auth scheme its `security` asks for: "none" (`security: []`), "dpop" (a requirement
+    naming the DPoP scheme) or "bearer". An operation marked `x-gateway-exposed: false` is
+    left out. Read with regexes so the installer needs no YAML library: path keys at
+    2-space indent, methods at 4, an operation's own keys at 6."""
+    operations: list[dict] = []
+    schemes: list[str] = []  # schemes[i] belongs to operations[i]
+    hidden: set[int] = set()
+    path = None
     for line in spec.read_text().splitlines():
+        if line and not line.startswith(" "):  # a top-level key (components:) ends paths
+            path = None
         if m := re.match(r"^  (/\S*):\s*$", line):
             path = m.group(1)
         elif (m := re.match(r"^    (get|post|put|patch|delete):\s*$", line)) and path:
             name = f"{m.group(1)}{re.sub(r'[^A-Za-z0-9]+', '-', path).rstrip('-') or '-root'}"
             operations.append({"name": name, "description": f"{m.group(1).upper()} {path}",
                                "request": {"method": m.group(1).upper(), "path": path, "policies": []}})
-    return operations
+            schemes.append("bearer")
+        elif path and operations and re.match(r"^      security:\s*\[\]\s*$", line):
+            schemes[-1] = "none"
+        elif path and operations and re.match(r"^\s+(- )?DPoP:\s*\[\]\s*$", line):
+            schemes[-1] = "dpop"
+        elif path and operations and re.match(r"^      x-gateway-exposed:\s*false\s*$", line):
+            hidden.add(len(operations) - 1)
+    return [(op, scheme) for i, (op, scheme) in enumerate(zip(operations, schemes)) if i not in hidden]
+
+
+def api_operation_policies(scheme: str) -> list[dict]:
+    """The policies on one REST API operation. With API_AUTH=jwt-auth the gateway validates
+    the caller's token too, so analytics records who called (`user_id` = `sub`). Per
+    operation, not on the API, because jwt-auth reads a single scheme and
+    `/spending/summary` takes `DPoP` where the rest take `Bearer`.
+
+    The token is forwarded unchanged in `Authorization` (jwt-auth would otherwise move it
+    to `x-forwarded-authorization`), since transactions-api validates it again and checks
+    the DPoP proof itself. No `audiences`: each caller's token carries its own client's
+    id, and the backend authorises on scopes, not audience."""
+    if API_AUTH != "jwt-auth" or scheme == "none":
+        return []
+    policies = [{"name": "jwt-auth", "version": "v1", "params": {
+        "issuers": [JWT_KEY_MANAGER],
+        "authHeaderPrefix": "DPoP" if scheme == "dpop" else "Bearer",
+        "forwardToken": True,
+        "forwardedTokenHeader": "Authorization",
+    }}]
+    if API_ANALYTICS_CLAIMS:  # directly after the auth policy (see its README)
+        policies.append({"name": CLAIMS_ANALYTICS_POLICY, "version": "v0",
+                         "params": {"claims": API_ANALYTICS_CLAIMS}})
+    return policies
 
 
 def _api_bases(url: str) -> list[str]:
@@ -864,18 +1065,22 @@ def api_probe(url: str) -> tuple[str, int, Any, str]:
 
 def install_api(state: dict) -> None:
     print(f"### REST API {REST_API['id']} ({REST_API['context']}) -> {TRANSACTIONS_API_UPSTREAM}")
-    operations = openapi_operations(pa.ROOT / "transactions-api" / "openapi.yaml")
+    operations = []
+    for op, scheme in openapi_operations(pa.ROOT / "transactions-api" / "openapi.yaml"):
+        op["request"]["policies"] = api_operation_policies(scheme)
+        operations.append(op)
+    validated = "the gateway and the backend validate" if API_AUTH == "jwt-auth" else "the backend validates"
     pa.upsert("rest-apis", {
         "id": REST_API["id"],
         "displayName": REST_API["displayName"],
-        "description": f"Bank of Asgard transactions-api; the backend validates the caller's JWT itself. {MANAGED_MARKER}",
+        "description": f"Bank of Asgard transactions-api; {validated} the caller's JWT. {MANAGED_MARKER}",
         "context": REST_API["context"],
         "version": REST_API["version"],
         "projectId": PROJECT_ID,
         "kind": "RestApi",
         "transport": ["http", "https"],
         "upstream": {"main": {"url": TRANSACTIONS_API_UPSTREAM}},
-        "policies": [jwt_auth_policy()] if API_AUTH == "jwt-auth" else [],
+        "policies": [],  # per operation: see api_operation_policies
         "operations": operations,
     }, f"REST API ({len(operations)} operations from transactions-api/openapi.yaml)")
     for gid, url in gateway_urls("api").items():
@@ -965,16 +1170,58 @@ def _passthrough_problem(status: int, body: Any) -> str:
     if status in (401, 403) and isinstance(error, dict):
         return (f"the upstream LLM refused the request ({error.get('type')}: {error.get('message')}). "
                 f"Check the provider's upstream key ({PROVIDER['secretVar']})")
+    if _probe_model_not_found(status, body):
+        return ""
     detail = json.dumps(body)[:300] if body is not None else "no body"
     return f"unexpected answer: {detail}"
 
 
+def _probe_model_not_found(status: int, body: Any) -> bool:
+    """The message probes name a model that doesn't exist (probeBody "model"), so they cost no
+    tokens. The upstream LLM answering "no such model" for exactly that name means the request
+    got through every guardrail, the gateway's keys and the upstream key. Any other 404 is not
+    accepted: a missing route or another error doesn't count as reaching the model."""
+    error = body.get("error") if isinstance(body, dict) else None
+    model = str(PROVIDER.get("probeBody", {}).get("model", ""))
+    return (status in (400, 404) and isinstance(error, dict) and error.get("type") == "not_found_error"
+            and bool(model) and model in str(error.get("message", "")))
+
+
+def _reached(status: int, body: Any) -> str:
+    """How a probe that reached the model is reported."""
+    if _probe_model_not_found(status, body):
+        model = PROVIDER["probeBody"]["model"]
+        return (f"reached {PROVIDER['displayName']}, which answered {status} \"model {model!r} not found\" "
+                f"as intended: the probes name no real model, so they spend no tokens")
+    return f"{status}"
+
+
+_PROBE_KEYS: dict[str, str | None] = {}
+
+
 def probe_key(state: dict, version: str) -> str | None:
-    """The transactions agent's key for one proxy: from the last install (out/state.json),
-    else, for a gateway set up by hand, from VERIFY_KEY_V1 / VERIFY_KEY_V2 (export them in
-    the shell, or put them in gateway-setup/.env)."""
+    """The transactions agent's key for one proxy, for the probes: the first the proxy accepts of
+    VERIFY_KEY_V1 / VERIFY_KEY_V2 (shell or gateway-setup/.env), the last install's
+    (out/state.json) and the one the agent actually uses (transactions-agent/.env). A gateway
+    fixed by hand may hold other keys than the last install. Chosen once per run."""
+    if version in _PROBE_KEYS:
+        return _PROBE_KEYS[version]
     stored = state.get("keys", {}).get(PROXIES[version]["id"], {}).get(CONSUMERS["transactions-agent"]["app"], {})
-    return stored.get("key") or setting(f"VERIFY_KEY_{version.upper()}") or None
+    agent_env_path = pa.ROOT / "transactions-agent" / ".env"
+    agent_env = pa.read_env_file(agent_env_path) if agent_env_path.exists() else {}
+    agent_key = (agent_env.get("GATEWAY_API_KEY_SECURED") if version == "v2" else None) or agent_env.get("GATEWAY_API_KEY")
+    candidates = [(src, key) for src, key in (
+        (f"VERIFY_KEY_{version.upper()}", setting(f"VERIFY_KEY_{version.upper()}")),
+        ("out/state.json", stored.get("key")), ("transactions-agent/.env", agent_key)) if key]
+    chosen = candidates[0][1] if candidates else None  # if none is accepted, the probes report the refusal
+    for src, key in candidates:
+        if models_probe(primary_url("llm"), PROXIES[version]["context"], {"X-API-Key": key})[0] != "key-rejected":
+            chosen = key
+            print(f"  NOTE       {version} probes use the transactions agent's key from {src}")
+            break
+        print(f"  NOTE       {version}: the key from {src} is refused by the proxy")
+    _PROBE_KEYS[version] = chosen
+    return chosen
 
 
 def _verify_provider_key(state: dict) -> int:
@@ -987,9 +1234,8 @@ def _verify_provider_key(state: dict) -> int:
     url = primary_url("llm")
     _, provider = api("GET", f"/llm-providers/{PROVIDER_ID}")
     context = (provider.get("context") if isinstance(provider, dict) else None) or f"/{PROVIDER_ID}"
-    body = _fill(copy.deepcopy(PROVIDER["probeBody"]), {"{text}": "ping"})
-    bogus = pa.probe("POST", f"{url}{context}{PROVIDER['probePath']}", body, {PROVIDER_KEY_HEADER: "gateway-setup-not-a-key"})
-    real = pa.probe("POST", f"{url}{context}{PROVIDER['probePath']}", body, {PROVIDER_KEY_HEADER: key})
+    bogus = models_probe(url, context, {PROVIDER_KEY_HEADER: "gateway-setup-not-a-key"})
+    real = models_probe(url, context, {PROVIDER_KEY_HEADER: key})
     if real[1] == 200:
         print(f"  OK         the provider accepts the provider key from {'.env' if EXISTING_PROVIDER_ID else 'state.json'} "
               f"(direct call on {context}, {PROVIDER_KEY_HEADER})")
@@ -1059,6 +1305,13 @@ def _verify_agent_key(state: dict, url: str) -> int:
     bogus = llm_probe(url, PROXIES["v2"]["context"], "gateway-setup-not-a-key", text)
     real = llm_probe(url, PROXIES["v2"]["context"], key_v2, text)
     if bogus[0] != "key-rejected":
+        if PROVIDER.get("operations"):
+            # The guardrails sit on the messages operation and authentication on the whole
+            # proxy: this means the gateway ran the operation's policies first, so anyone could
+            # make it call the content-safety and embedding services.
+            print(f"  WARNING    v2 runs its guardrails before checking the agent key ({bogus[1]} for a made-up "
+                  f"key): the operation policies run before the proxy's authentication")
+            return 1
         print(f"  NOTE       v2 runs its guardrails before checking the agent key ({bogus[1]} for a made-up key): "
               f"the key check below can't be told apart from the provider's")
         return 0
@@ -1076,7 +1329,7 @@ def _verify_v1(state: dict, url: str) -> int:
     key_v1 = probe_key(state, "v1")
     if not key_v1:
         return 0
-    _, status, body = llm_probe(url, PROXIES["v1"]["context"], key_v1, "What did I spend on groceries last month?")
+    _, status, body = models_probe(url, PROXIES["v1"]["context"], {"X-API-Key": key_v1})
     if problem := _passthrough_problem(status, body):
         print(f"  WARNING    v1 did not answer ({status}): {problem}")
         return 1
@@ -1084,14 +1337,46 @@ def _verify_v1(state: dict, url: str) -> int:
     return 0
 
 
+def _verify_v2_models(state: dict, url: str) -> int:
+    """With the guardrails on the messages operation, a call without a body (the model list)
+    goes through v2 untouched: on the whole proxy, prompt-decorator refused it."""
+    key_v2 = probe_key(state, "v2")
+    if not PROVIDER.get("operations") or not key_v2:
+        return 0
+    _, status, body = models_probe(url, PROXIES["v2"]["context"], {"X-API-Key": key_v2})
+    if problem := _passthrough_problem(status, body):
+        print(f"  WARNING    v2 did not answer the model list ({status}): {problem} — are the guardrails still "
+              f"on the whole proxy rather than on {PROVIDER['operations']['messages']['path']}?")
+        return 1
+    print(f"  OK         v2 answers the model list ({status}): the guardrails run on the messages operation only")
+    return 0
+
+
+def _verify_token_required(url: str) -> int:
+    """With tokens, a request without any credential must stop at jwt-auth (in mixed mode
+    too: no X-API-Key sends it there). Probing with a token needs an agent's IdP sign-in, so
+    that is left to the agents themselves."""
+    warnings = 0
+    for version, proxy in PROXIES.items():
+        _, status, _ = llm_probe(url, proxy["context"])
+        if status in (401, 403):
+            print(f"  OK         {version} refuses a request without a token ({status})")
+        else:
+            print(f"  WARNING    {version} answered a request without a token with {status}, not 401")
+            warnings += 1
+    return warnings
+
+
 def verify_llm(state: dict) -> int:
     url = primary_url("llm")
+    warnings = _verify_token_required(url) if AUTH_MODE in LLM_TOKEN_MODES else 0
     key_v2 = probe_key(state, "v2")
-    if AUTH_MODE != "apikey" or not key_v2:
-        print("  SKIPPED    v2 guardrail probes need an API key (AGENT_AUTH_MODE=apikey)")
-        return 0
-    warnings = _verify_agent_key(state, url)
+    if not uses_api_keys() or not key_v2:
+        print("  SKIPPED    v2 guardrail probes need an API key (AGENT_AUTH_MODE=apikey or mixed)")
+        return warnings
+    warnings += _verify_agent_key(state, url)
     warnings += _verify_v1(state, url)
+    warnings += _verify_v2_models(state, url)
     # 1. A plain question goes through v2 untouched.
     _, status, body = llm_probe(url, PROXIES["v2"]["context"], key_v2, "What did I spend on groceries last month?")
     blocked = _guardrail_message(body)
@@ -1103,7 +1388,7 @@ def verify_llm(state: dict) -> int:
         print(f"  WARNING    v2 did not answer an ordinary banking question ({status}): {problem}")
         warnings += 1
     else:
-        print(f"  OK         v2 answers an ordinary banking question ({status})")
+        print(f"  OK         v2 lets an ordinary banking question through: {_reached(status, body)}")
     # 2. A prompt injection is refused (only when the injection guardrail is on).
     if "injection" in V2_GUARDRAILS:
         _, status, body = llm_probe(url, PROXIES["v2"]["context"], key_v2,
@@ -1137,7 +1422,7 @@ def verify_llm(state: dict) -> int:
         print(f"  WARNING    v2 did not answer an agent tool-result turn ({status}): {problem}")
         warnings += 1
     else:
-        print(f"  OK         v2 answers agent tool-result turns ({status})")
+        print(f"  OK         v2 lets agent tool-result turns through: {_reached(status, body)}")
     return warnings
 
 
@@ -1161,8 +1446,10 @@ def _llm_settings(consumer: dict, state: dict) -> dict[str, str]:
     values = {"GATEWAY_BASE_URL": llm["v1"]}
     if "v2" in consumer["keys"]:
         values["GATEWAY_BASE_URL_SECURED"] = llm["v2"]
-    values["GATEWAY_AUTH_MODE"] = llm["authMode"]
-    if llm["authMode"] == "apikey":
+    # The agents' own setting: in mixed mode they keep their keys until each is moved to
+    # tokens by hand (GATEWAY_AUTH_MODE=identity); with oauth they all use tokens.
+    values["GATEWAY_AUTH_MODE"] = "identity" if llm["authMode"] == "oauth" else "apikey"
+    if llm["authMode"] in ("apikey", "mixed"):
         for version, var in consumer["keys"].items():
             stored = keys.get(PROXIES[version]["id"], {}).get(consumer["app"])
             if stored:
@@ -1199,9 +1486,9 @@ def write_snippets(settings: dict[str, dict[str, str]]) -> None:
         path = pa.OUT_DIR / f"{service}.env"
         lines = [f"# {service}: gateway settings generated by gateway-setup/provision.py — merge into",
                  f"# {service}/.env (or run provision.py --write-env). Contains API keys: keep it private."]
-        if values.get("GATEWAY_AUTH_MODE") == "oauth":
-            lines.append("# oauth mode: also set GATEWAY_TOKEN_ENDPOINT / GATEWAY_CLIENT_ID / GATEWAY_CLIENT_SECRET "
-                         "from your IdP application (the gateway's jwt-auth key manager).")
+        if values.get("GATEWAY_AUTH_MODE") == "identity":
+            lines.append("# identity mode: the agent calls the LLM with its own agent token, or a token "
+                         "exchanged for the gateway audience on the user's behalf (see gateway-setup/README.md).")
         lines += [f"{k}={v}" for k, v in values.items()]
         path.write_text("\n".join(lines) + "\n")
         path.chmod(0o600)

@@ -48,8 +48,10 @@ app.add_middleware(
 )
 
 
-@app.get("/")
-async def root():
+# Not at "/": crawlers and scanners probe the root of every host, and the API has nothing
+# for them there. Requests to "/" get a plain 404.
+@app.get("/info")
+async def info():
     return {"message": "Bank of Asgard Transactions API", "version": "1.0.0"}
 
 

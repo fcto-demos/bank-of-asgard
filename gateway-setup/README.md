@@ -10,13 +10,13 @@ All ids and contexts start with `RESOURCE_PREFIX` (default `boa`), and everythin
 
 | Resource | Id / context | Deployed to | Purpose |
 |---|---|---|---|
-| LLM provider | `boa-anthropic` (or `boa-bedrock`) | LLM gateways | Upstream connection and key. Skipped when you reuse one with `EXISTING_LLM_PROVIDER_ID`. |
+| LLM provider | `boa-anthropic` (or `boa-bedrock`) | LLM gateways | Upstream connection and key, with the API definition [openapi/anthropic.yaml](openapi/anthropic.yaml). Skipped when you reuse one with `EXISTING_LLM_PROVIDER_ID`. |
 | LLM proxy v1 | `boa-llm-v1` at `/boa-llm-v1` | LLM gateways | Passthrough, no guardrails: `GATEWAY_BASE_URL` |
 | LLM proxy v2 | `boa-llm-v2` at `/boa-llm-v2` | LLM gateways | Guardrails (below): `GATEWAY_BASE_URL_SECURED`, used when the chat's switch is on **Managed** |
 | Applications | `boa-transactions-agent`, `boa-savings-goals-agent`, `boa-tax-agent` | — | One per service, each with its own API keys |
 | MCP proxy | `boa-agencies-mcp` at `/boa-agencies` | MCP gateways | `agencies-mcp-server` (Streamable HTTP, `/mcp`): `MCP_GATEWAY_URL` |
 | Agent proxy (A2A) | `boa-savings-agent` at `/boa-savings` | the A2A gateway (its controller, not AI Workspace) | `savings-goals-agent` over A2A 1.0, JSON-RPC at `/boa-savings` and HTTP+JSON at `/boa-savings/v1`, Agent Card in passthrough mode: `SAVINGS_AGENT_A2A_URL` |
-| REST API | `boa-transactions-api` at `/boa-transactions` | API gateways | `transactions-api`, all operations of `transactions-api/openapi.yaml`. Called by the transactions agent (`TRANSACTIONS_API_BASE_URL`), `server` (`TRANSACTIONS_API_URL`) and the durable digest agent (`transactionsApiUrl`). |
+| REST API | `boa-transactions-api` at `/boa-transactions` | API gateways | `transactions-api`: the operations of `transactions-api/openapi.yaml`, except those marked `x-gateway-exposed: false`. Called by the transactions agent (`TRANSACTIONS_API_BASE_URL`), `server` (`TRANSACTIONS_API_URL`) and the durable digest agent (`transactionsApiUrl`). |
 
 LLM, MCP and API traffic can go to different gateways, and each list can name several gateways. The agents are pointed at the first gateway of each list. An MCP gateway handles REST APIs too, so `API_GATEWAY_IDS` can name the same gateway as `MCP_GATEWAY_IDS`: the transactions API's calls then show up in that gateway's analytics alongside the MCP traffic.
 
@@ -42,6 +42,8 @@ Both proxies also carry `llm-cost` (turn it off with `PROXY_LLM_COST=false`). It
 
 Applied in this order. `V2_GUARDRAILS` picks which ones; their exact parameters live in [resources.json](resources.json), with notes on each choice.
 
+They are operation policies, not proxy-wide ones. All but `log-models` go on `POST /v1/messages`, and `log-models` goes on `GET /v1/models`. Authentication, claims analytics and `llm-cost` stay on the whole proxy, so every call is authenticated and attributed. On the whole proxy, the guardrails also ran on calls without a body: `prompt-decorator` refused the model list with "Empty request body". The operations come from the provider's API definition, [openapi/anthropic.yaml](openapi/anthropic.yaml), which the installer attaches to the provider and to both proxies. It is the AI Workspace's Anthropic definition, trimmed to the operations the agents use: messages, token counting and the model list. A provider without `operations` in `resources.json` (Bedrock) keeps the whole chain on the proxy. In the Platform API an operation policy is `{name, version, executionCondition, paths: [{path, methods, params}]}`: the condition goes on the policy, as for proxy-wide ones. Put on a path entry, it is dropped without an error. Authentication on the whole proxy still runs before the operation's policies: a made-up key gets 401 before any guardrail is called.
+
 | Name | Policy | What it does |
 |---|---|---|
 | `log-request` | `log-message` | Logs each request's headers and payload to the gateway runtime log, as it arrived. Useful in the demo to show what the agent sends, tool results and the `x-boa-message` header included. Credential headers (`Authorization`, `X-API-Key`, `Cookie`) are excluded. The payload is logged before `pii` runs, so the log does contain the unredacted date of birth. Leave this step out where that matters. |
@@ -50,7 +52,9 @@ Applied in this order. `V2_GUARDRAILS` picks which ones; their exact parameters 
 | `topic` | `semantic-prompt-guard` | Keeps the conversation on banking by meaning. An allow list (what the assistant does, plus normal dialogue such as "yes, go ahead" or "what about another city?") at a low threshold stops clearly unrelated requests, and a deny list of sports sentences refuses the demo's off-topic subject. On 44 test questions, no banking question or follow-up was blocked. A similarity threshold alone isn't precise topic control, so borderline requests are left to the agent's own instructions. Applies only to what the user typed (see "Guardrails and agent tool turns"). |
 | `injection` | `regex-guardrail` | Blocks "ignore your previous instructions" style overrides and "you are now an unrestricted…" personas, anywhere in the request. |
 | `pii` | `pii-masking-regex` | Redacts the customer's date of birth anywhere in the request, including the `get_my_profile` tool result, so the model never sees it. |
+| `decorate` | `prompt-decorator` | Adds a system message asking the model to end each answer with "*** Generated by an AI Agent ***", in the user's language, so users see the answer came from an AI. Runs after the guardrails, on every request. |
 | `log-response` | `log-message` | Logs each response's headers and payload, including a guardrail's verdict when a request was blocked. |
+| `log-models` | `log-message` | On `GET /v1/models`: logs the request headers (credentials excluded) and the response headers, not the model list itself. `--verify` uses this call to check keys without spending tokens. |
 
 ## Prerequisites
 
@@ -62,15 +66,15 @@ The installer configures resources. It does not build gateway images or edit gat
 
 | Needed for | Policies |
 |---|---|
-| Always (LLM) | `api-key-auth` (apikey mode) or `jwt-auth` (oauth mode); `llm-cost` (unless you reuse a provider) |
-| v2 guardrails | `content-length-guardrail`, `regex-guardrail`, `semantic-prompt-guard`, `azure-content-safety-content-moderation` and/or `aws-bedrock-guardrail`, `pii-masking-regex` |
-| Optional | `mcp-auth` (`MCP_AUTH=mcp-auth`), `jwt-auth` (`API_AUTH=jwt-auth`), `typesafe-jev-mcp-tool-result-screening` (`MCP_RESULT_SCREENING=jev`) |
+| Always (LLM) | `api-key-auth` (apikey mode), `jwt-auth` (oauth mode) or both (mixed mode); `llm-cost` (unless you reuse a provider) |
+| v2 guardrails | `content-length-guardrail`, `regex-guardrail`, `semantic-prompt-guard`, `azure-content-safety-content-moderation` and/or `aws-bedrock-guardrail`, `pii-masking-regex`, `prompt-decorator` |
+| Optional | `mcp-auth` (`MCP_AUTH=mcp-auth`), `jwt-auth` (`API_AUTH=jwt-auth`), `moesif-claims-analytics` (`API_ANALYTICS_CLAIMS`, `LLM_ANALYTICS_CLAIMS`), `typesafe-jev-mcp-tool-result-screening` (`MCP_RESULT_SCREENING=jev`) |
 
 **3. Gateway `config.toml` settings,** depending on what you enable:
 
 - `topic`: an embedding provider (`embedding_provider*` settings, and its API key in the gateway's environment).
 - `content-safety`: either `azurecontentsafety_endpoint` / `azurecontentsafety_key`, or `awsbedrock_guardrail_*` (region, guardrail id and version, credentials).
-- oauth mode, `mcp-auth` or `jwt-auth`: a `[[policy_configurations.jwtauth_v1.keymanagers]]` entry for your identity provider. Its `name` goes into `JWT_KEY_MANAGER`.
+- oauth or mixed mode, `mcp-auth` or `jwt-auth`: a `[[policy_configurations.jwtauth_v1.keymanagers]]` entry for your identity provider. Its `name` goes into `JWT_KEY_MANAGER`.
 - `MCP_RESULT_SCREENING=jev`: a `[policy_configurations.typesafe_jev_v0]` section in the MCP gateway's `config.toml` with your TypeSafe AI `api_key` (and `base_url` / `model` if you override them). The proxy itself only names the tool (`get_agencies`) and keeps the policy's default questions, in enforce mode with `showAssessment` on. It's the poisoned-result demo: see "Poisoned tool results blocked by the AI Gateway" in the main README.
 
 Leave a guardrail out of `V2_GUARDRAILS` if your gateway lacks its setting. Some policies, attached without their settings, make the gateway fail every request on that route.
@@ -135,9 +139,36 @@ If the gateway uses a self-signed certificate, add `SSL_CERT_FILE=<its CA>` to t
 ## Agent authentication
 
 - **`AGENT_AUTH_MODE=apikey` (default).** Each proxy requires `X-API-Key`. The installer issues one key per service and per proxy and links each key to the service's application, so the gateway's analytics attribute traffic per agent. The transactions agent gets separate v1 and v2 keys.
-- **`AGENT_AUTH_MODE=oauth`.** The proxies carry `jwt-auth` against `JWT_KEY_MANAGER`. The agents keep fetching client-credentials tokens: set `GATEWAY_TOKEN_ENDPOINT`, `GATEWAY_CLIENT_ID` and `GATEWAY_CLIENT_SECRET` from an application in that identity provider.
+- **`AGENT_AUTH_MODE=oauth`.** The proxies carry `jwt-auth` against `JWT_KEY_MANAGER`, and every agent calls with a token (see [LLM calls with tokens](#llm-calls-with-tokens)).
+- **`AGENT_AUTH_MODE=mixed`.** For moving agents to tokens one at a time. A request with an `Authorization` header goes to `jwt-auth`, as in oauth mode. Any other request goes to `api-key-auth`, as in apikey mode, and the installer keeps issuing keys; a request with neither is refused. The split is on `Authorization`, not on `X-API-Key`: splitting on the key header let valid keys through `api-key-auth`, and then `jwt-auth` refused them, most likely because `api-key-auth` removes the key header after checking it. Each proxy gets `api-key-auth` in its policy chain with that condition, instead of its API-key security setting. Once every agent uses tokens, switch to `oauth`.
 
-For MCP, A2A and the REST API, the gateway forwards the caller's own token by default (`MCP_AUTH=passthrough`, `A2A_AUTH=passthrough`, `API_AUTH=passthrough`), and `agencies-mcp-server`, `savings-goals-agent` and `transactions-api` validate it as they always do. Set `mcp-auth` or `jwt-auth` to have the gateway validate it as well. With passthrough, the gateway records each call (path, status, latency) but not who made it, because it never reads the token. `API_AUTH=jwt-auth` doesn't work with `transactions-api` yet. `jwt-auth` forwards the token to the backend in `x-forwarded-authorization` instead of `Authorization` unless `forwardedTokenHeader` says otherwise. It also expects the `Bearer` scheme, while `/spending/summary` uses `DPoP`. Keep `API_AUTH=passthrough` for now. With `A2A_AUTH=jwt-auth`, `JWT_AUDIENCES` (if set) must include `SAVINGS_AGENT_CLIENT_ID`: that's the audience of the Coordinator's token for the Savings Agent. The `JWT_KEY_MANAGER` it names must also be defined in the A2A gateway's own `config.toml`, which is a separate gateway.
+For MCP, A2A and the REST API, the gateway forwards the caller's own token by default (`MCP_AUTH=passthrough`, `A2A_AUTH=passthrough`, `API_AUTH=passthrough`), and `agencies-mcp-server`, `savings-goals-agent` and `transactions-api` validate it as they always do. Set `mcp-auth` or `jwt-auth` to have the gateway validate it as well. With passthrough, the gateway records each call (path, status, latency) but not who made it, because it never reads the token. With `A2A_AUTH=jwt-auth`, `JWT_AUDIENCES` (if set) must include `SAVINGS_AGENT_CLIENT_ID`: that's the audience of the Coordinator's token for the Savings Agent. The `JWT_KEY_MANAGER` it names must also be defined in the A2A gateway's own `config.toml`, which is a separate gateway.
+
+### LLM calls with tokens
+
+In oauth and mixed modes, only the agents can call the LLM, and every call names who it is for. The proxies check the token's audience, not a scope, so bank users need no role and never approve LLM access:
+
+1. In the identity provider, add an audience such as `llm_gateway` to each agent's application (its access-token audience list), and to no other application. Every token issued to an agent then lists it in `aud`, next to the agent's client id.
+2. Set `LLM_JWT_AUDIENCES=llm_gateway`. `LLM_SCOPE` is optional: when set, every token must also carry that scope.
+
+On each proxy, `jwt-auth` requires one of `LLM_JWT_AUDIENCES` (and `LLM_SCOPE`, when set), and does not forward the token (`forwardToken: false`). By default it would copy the token to `x-forwarded-authorization`, which would reach the LLM provider. A bank customer's own sign-in token can't be used to spend LLM credit: it is issued to the bank's web app, so `llm_gateway` isn't in its `aud`.
+
+The agent picks its token per call:
+
+- **No user yet** (home page, MCP-only work): its own agent token. The gateway's analytics show the agent as `user_id`, and `aut` is `AGENT`.
+- **After a user has consented to one of its tools:** it exchanges the user's on-behalf-of token (subject) with its own agent token (actor) for one with `audience=llm_gateway` (RFC 8693 token exchange; enable the grant on the agent's application). The new token has `aud` = `llm_gateway` only, so it can't be replayed at the agent's other APIs. It keeps the user's claims: `sub` is the user, `act.sub` names the agent, and user attributes such as `accountType` and `org_name` stay. The exchange only narrows: it can't add a scope the user's token lacks, and it expires with the user's token.
+
+Set `LLM_ANALYTICS_CLAIMS=act.sub,client_id` to have [moesif-claims-analytics](policies/moesif-claims-analytics/README.md) publish the agent with each LLM call. It needs the LLM gateway's `config.toml` section, and its events carry `metadata.source = moesif-claims-analytics` (in Moesif, `act.sub` is `metadata.claims.act_sub`). On the agents' side this is `GATEWAY_AUTH_MODE=identity`, which `--write-env` sets in oauth mode. In mixed mode it keeps writing API keys, and you move each agent by hand.
+
+### Who called the REST API (`API_AUTH=jwt-auth`)
+
+With `API_AUTH=jwt-auth`, the gateway validates each caller's token against `JWT_KEY_MANAGER`. Its analytics then record the caller: `user_id` is the token's `sub`, which is the user for an on-behalf-of token and the client for a client-credentials token. The installer sets this up as follows:
+
+- **One `jwt-auth` per operation, not one for the whole API.** `jwt-auth` reads a single scheme, and `/spending/summary` takes `DPoP` where the rest take `Bearer`. The installer reads each operation's scheme from `transactions-api/openapi.yaml`: `security: []` means no policy (`/health`), and a requirement that names the `DPoP` scheme gets `authHeaderPrefix: DPoP`. An operation marked `x-gateway-exposed: false` (the API's `/` info endpoint) isn't published on the gateway at all.
+- **The token reaches the backend unchanged** (`forwardedTokenHeader: Authorization`). `transactions-api` validates it again, checks the DPoP proof and decides on scopes, exactly as with passthrough.
+- **No `audiences`.** Each caller's token carries its own client's id as `aud`, and `transactions-api` authorises on scopes, so `JWT_AUDIENCES` is not applied to the REST API.
+
+To also record the agent that acted for the user, set `API_ANALYTICS_CLAIMS=act.sub,client_id`. The installer then attaches [moesif-claims-analytics](policies/moesif-claims-analytics/README.md) after each `jwt-auth`. That needs the policy in the API gateway's image and its `config.toml` section. Its events carry `metadata.source = moesif-claims-analytics`: while the built-in Moesif publisher also runs on that gateway, filter charts on that field so each call is counted once. In Moesif the claims appear as `metadata.claims.act_sub` and `metadata.claims.client_id`, because Moesif stores the dots in a metadata key as underscores. `user_id` is the token's `sub`: the user for the agents' on-behalf-of tokens, the client id for the server's client-credentials token.
 
 ## Verify
 
@@ -146,7 +177,7 @@ The install finishes by probing each gateway:
 | Check | Expected result |
 |---|---|
 | Each API key | Accepted by the gateway. |
-| v2 | Lets an ordinary banking question through and blocks a prompt injection. |
+| v2 | Lets an ordinary banking question through and blocks a prompt injection. The message probes name a model that doesn't exist (`probe`), so they spend no tokens: Anthropic's 404 "model 'probe' not found" is the expected answer, and shows the request passed every guardrail and both keys. Any other 404 is reported as a failure. Answers the model list, which shows the guardrails run on the messages operation only. Refuses a made-up key before any guardrail runs. |
 | v2 with a tool-result turn | Does not block it (see the next section). |
 | MCP proxy, agent proxy and REST API | Reach their backends. A 502/503 means the gateway cannot connect; see Network above. |
 | Agent Card through the agent proxy | Its `supportedInterfaces` point at the gateway, so callers don't bypass the proxy. |

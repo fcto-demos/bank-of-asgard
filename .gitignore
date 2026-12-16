@@ -34,6 +34,9 @@ package-lock.json
 # above); issued API keys and .env backups
 gateway-setup/out/
 *.gateway.bak
+# Moesif agent dashboard: built pages hold user ids and usage; the agent map holds deployment client ids
+gateway-setup/moesif-dashboard/out/
+gateway-setup/moesif-dashboard/agents.local.json
 
 # Python virtual environments
 venv/
@@ -85,3 +88,5 @@ helm/boa-agents/values.local.yaml
 
 # Private keys anywhere in the repo (e.g. the digest agent's DPoP key generated in the wrong folder)
 *.pem
+.playwright-mcp/
+docs/agent-identity-analytics-plan.md

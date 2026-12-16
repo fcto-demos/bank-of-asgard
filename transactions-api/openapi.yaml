@@ -23,13 +23,16 @@ tags:
   - name: Admin
     description: Administrative operations requiring elevated privileges
 paths:
-  /:
+  /info:
     get:
       operationId: getApiInfo
       tags: [System]
       summary: API info
       description: Returns the name and version of the API. No authentication required.
       security: []
+      # Not at "/", which crawlers probe on every host. Not published on the gateway either
+      # (gateway-setup/provision.py skips it): callers there have no use for it.
+      x-gateway-exposed: false
       responses:
         '200':
           description: API name and version
@@ -266,6 +269,7 @@ paths:
         Any endpoint refuses a DPoP-bound token sent as a bearer token.
       security:
         - OAuth2: [read_spending_summary]
+          DPoP: []
       parameters:
         - name: days
           in: query
@@ -547,6 +551,13 @@ components:
           tokenUrl: https://api.asgardeo.io/t/myorg/oauth2/token
           scopes:
             admin_provision: Provision and view transaction data for any user (admin only)
+    DPoP:
+      type: http
+      scheme: DPoP
+      description: |
+        A DPoP-bound access token (RFC 9449) sent as `Authorization: DPoP <token>`, with a
+        `DPoP` proof header for this request. Required together with OAuth2 where both appear
+        in one security requirement.
   schemas:
     HealthResponse:
       type: object

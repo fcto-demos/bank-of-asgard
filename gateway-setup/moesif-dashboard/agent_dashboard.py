@@ -38,7 +38,9 @@ DEFAULT_OUT = HERE / "out" / "agent-dashboard.html"
 DEFAULT_AGENTS = HERE / "agents.local.json"
 SOURCE = "moesif-claims-analytics"
 DEFAULT_API_BASE = "https://api.moesif.com/v1"
-DEFAULT_AGENT_FIELDS = ["metadata.applicationName", "metadata.claims.act.sub", "metadata.auth.credentialId"]
+# Moesif stores a metadata key's dots as underscores: the policy's "act.sub" claim
+# arrives as metadata.claims.act_sub.
+DEFAULT_AGENT_FIELDS = ["metadata.applicationName", "metadata.claims.act_sub", "metadata.auth.credentialId"]
 NO_USER = "(no end user)"
 ANONYMOUS = "anonymous"  # user_id of a request that names no user (gateway and policy alike)
 UNKNOWN_AGENT = "(unidentified)"
@@ -48,8 +50,8 @@ UNKNOWN_AGENT = "(unidentified)"
 
 
 def dig(obj: Any, path: str) -> Any:
-    """Follow a dotted path. Keys that themselves contain dots (the policy publishes
-    claims keyed by the configured name, e.g. "act.sub") are tried whole first."""
+    """Follow a dotted path. Keys that themselves contain dots (claims keyed by the
+    configured name, e.g. "act.sub", in an export that kept them) are tried whole first."""
     if not path:
         return obj
     if not isinstance(obj, dict):
@@ -309,7 +311,7 @@ def sample_events(now: datetime, days: int = 7) -> tuple[list[dict], dict[str, s
             api, kind = rng.choice(tools)
             md = {"apiName": api, "apiType": kind, "duration": rng.randint(40, 900),
                   "auth": {"authenticated": True, "type": "jwt", "credentialId": client_id},
-                  "claims": {"act.sub": client_id}}
+                  "claims": {"act_sub": client_id}}
             user_id = user
         md["source"] = SOURCE
         events.append({

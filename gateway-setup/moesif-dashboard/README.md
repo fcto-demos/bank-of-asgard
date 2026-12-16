@@ -29,7 +29,7 @@ open gateway-setup/moesif-dashboard/out/agent-dashboard.html
    read -rs MOESIF_MANAGEMENT_TOKEN && export MOESIF_MANAGEMENT_TOKEN
    ```
 
-2. Name your agents. Copy `agents.sample.json` to `agents.local.json` (gitignored) and map each agent's identifiers to one display name. On LLM calls made with an application's API key, the identifier is the gateway application name (`metadata.applicationName`, for example `Bank of Asgard - Transactions Agent`). On calls made with an on-behalf-of token, it is the agent's id in the `act.sub` claim. With a client-credentials token, it is the gateway client id (`GATEWAY_CLIENT_ID` in the agent's `.env`). Identifiers without a name show up as they are, so an agent whose identifiers aren't all mapped appears more than once.
+2. Name your agents. Copy `agents.sample.json` to `agents.local.json` (gitignored) and map each agent's identifiers to one display name. On LLM calls made with an application's API key, the identifier is the gateway application name (`metadata.applicationName`, for example `Bank of Asgard - Transactions Agent`). On calls made with an on-behalf-of token, it is the agent's id in the `act.sub` claim (stored in Moesif as `metadata.claims.act_sub`). With a client-credentials token, it is the gateway client id (`GATEWAY_CLIENT_ID` in the agent's `.env`). Identifiers without a name show up as they are, so an agent whose identifiers aren't all mapped appears more than once.
 
 3. Build:
 
@@ -47,7 +47,7 @@ open gateway-setup/moesif-dashboard/out/agent-dashboard.html
 | `--app-id` | the key's app | Moesif application to read (`MOESIF_APP_ID`). Use it when the policy has its own Moesif application, as its README recommends. |
 | `--all-sources` | off | Keep every event. By default only events with `metadata.source = moesif-claims-analytics` are kept, so the built-in publisher's events for the same requests aren't counted twice. In a Moesif application only the policy writes to, either setting gives the same result. |
 | `--agents FILE` | `agents.local.json` | JSON object mapping agent identifiers to names. |
-| `--agent-field PATH` | `metadata.applicationName`, then `metadata.claims.act.sub`, then `metadata.auth.credentialId` | Event field that names the agent. Repeat it to give fallbacks; the first non-empty one wins. `act.sub` is only there if the policy's `claims` parameter lists it. |
+| `--agent-field PATH` | `metadata.applicationName`, then `metadata.claims.act_sub`, then `metadata.auth.credentialId` | Event field that names the agent. Repeat it to give fallbacks; the first non-empty one wins. `act_sub` is only there if the policy's `claims` parameter lists `act.sub`: Moesif stores the dots in a metadata key as underscores. |
 | `--user-field PATH` | `user_id` | Event field that names the end user. |
 | `--pseudonymize-users` | off | Replace user ids with pseudonyms before they reach the page. They are random for each run, so they don't match from one build to the next. |
 | `--title` | `Agent usage` | Page title. |

@@ -61,7 +61,7 @@ API-level parameters, set when attaching the policy:
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `claims` | `[]` | Claims to publish under `metadata.claims`. Dotted names reach into object claims (`act.sub`). `sub`, `iss`, `aud`, `scope`/`scp` and `jti` come from the AuthContext's typed fields. `exp`, `nbf` and `iat` are not available, because `jwt-auth` doesn't keep them. A claim the token doesn't carry is left out. |
+| `claims` | `[]` | Claims to publish under `metadata.claims`. Dotted names reach into object claims (`act.sub`). The policy sends the key as configured, but Moesif stores the dots in a metadata key as underscores, so `act.sub` is `metadata.claims.act_sub` in searches and charts. `sub`, `iss`, `aud`, `scope`/`scp` and `jti` come from the AuthContext's typed fields. `exp`, `nbf` and `iat` are not available, because `jwt-auth` doesn't keep them. A claim the token doesn't carry is left out. |
 | `userIdClaim` | `sub` | Claim used as Moesif `user_id`. If the token doesn't carry it, the AuthContext subject is used instead. With neither (an API key, or no auth at all), `user_id` is `anonymous`, as in the built-in event. |
 | `companyIdClaim` | none | Claim used as Moesif `company_id`, e.g. an organisation id. |
 | `vendorName` | inferred | Overrides `metadata.aiMetadata.vendorName`. |
@@ -79,6 +79,15 @@ max_buffered_response_bytes = 1048576  # non-streamed bodies above this report n
 ```
 
 If `application_id` is empty, the policy logs a warning and does nothing. Pass the ID through the gateway runtime's environment, so it never sits in API definitions or in a tracked file.
+
+To send the events to the same Moesif application as the built-in publisher, reuse the variable the gateway already reads for it instead of a second one holding the same value:
+
+```toml
+[policy_configurations.moesif_claims_analytics_v0]
+application_id = '{{ env "APIP_GW_ANALYTICS_PUBLISHERS_MOESIF_APPLICATION_ID" "" }}'
+```
+
+The gateway runtime container must have that variable in its environment. When the built-in publisher's id is written in `config.toml` instead, set the variable as well, or use a separate variable as above.
 
 ## Build it into the gateway image
 
@@ -125,7 +134,7 @@ With API-key authentication there is no JWT. Events still carry the application 
 The built-in publisher keeps sending its own event for the same request. Choose one of these:
 
 - **Separate Moesif application (recommended).** Give this policy its own `application_id`. Because the field names match, a dashboard built on the built-in event works there too: copy it to the new application.
-- **Same application.** Filter on `metadata.source = moesif-claims-analytics` (or its absence) in every chart, otherwise each call is counted twice.
+- **Same application.** Filter on `metadata.source = moesif-claims-analytics` (or its absence) in every chart, otherwise each call is counted twice. Bank of Asgard's local gateways do this, with the `application_id` read from the built-in publisher's variable (see "Configuration").
 - **Suppress the built-in event for these APIs** by adding their contexts to `[collector] ignore_path_prefixes` in `config.toml`. Note that this also removes their traffic-log lines.
 
 ## Limits
