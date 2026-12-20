@@ -111,7 +111,7 @@ a.agent:hover, a.agent:focus-visible { text-decoration-color: currentColor; }
 <div class="wrap">
   <header>
     <div>
-      <nav class="crumb" id="crumb" aria-label="Breadcrumb" hidden><a href="#" id="crumb-home">← All agents</a></nav>
+      <nav class="crumb" id="crumb" aria-label="Breadcrumb" hidden><a href="#" id="crumb-home">← All callers</a></nav>
       <h1 id="title"></h1>
       <p class="sub" id="subtitle"></p>
     </div>
@@ -120,7 +120,7 @@ a.agent:hover, a.agent:focus-visible { text-decoration-color: currentColor; }
   <div class="banner" id="sample-banner" hidden>Sample data: generated with --sample, not read from Moesif.</div>
 
   <div class="filters" role="group" aria-label="Filters">
-    <label>Agent <select id="f-agent"></select></label>
+    <label>Caller <select id="f-agent"></select></label>
     <label>Period <select id="f-range">
       <option value="24h">Last 24 hours</option>
       <option value="7d">Last 7 days</option>
@@ -131,6 +131,13 @@ a.agent:hover, a.agent:focus-visible { text-decoration-color: currentColor; }
       <option value="all">All calls</option>
       <option value="llm">LLM calls</option>
       <option value="tool">Tool and API calls</option>
+    </select></label>
+    <label>Made by <select id="f-by">
+      <option value="all">Everyone</option>
+      <option value="obo">Agents for users</option>
+      <option value="agent">Agents on their own</option>
+      <option value="user">Users directly</option>
+      <option value="app">Apps on their own</option>
     </select></label>
   </div>
 
@@ -143,25 +150,33 @@ a.agent:hover, a.agent:focus-visible { text-decoration-color: currentColor; }
     <div class="tiles" id="tiles"></div>
   </section>
 
+  <section class="card">
+    <h2>How calls were made</h2>
+    <p class="sub" id="ways-sub"></p>
+    <div class="legend" id="ways-legend"></div>
+    <div class="segbar" id="ways-mix" role="img"></div>
+    <div id="t-ways"></div>
+  </section>
+
   <section class="card" id="agents-card">
-    <h2>Agents</h2><p class="sub">One row per agent. Click an agent to open its page.</p>
+    <h2>Agents and apps</h2><p class="sub">One row per caller: an agent, or an app that calls with its own credentials (a backend, a chatbot, the web app a user signs in to). Click one to open its page.</p>
     <div id="t-agents"></div>
   </section>
 
   <section class="grid2">
-    <div class="card" data-chart>
+    <div class="card" data-chart id="calls-card">
       <h2>Calls</h2><p class="sub" id="calls-sub"></p>
       <div class="chart" id="c-calls"></div>
       <details><summary>Show as table</summary><div id="t-calls"></div></details>
     </div>
-    <div class="card" data-chart>
+    <div class="card" data-chart id="cost-card">
       <h2>LLM cost (USD)</h2><p class="sub" id="cost-sub"></p>
       <div class="chart" id="c-cost"></div>
       <details><summary>Show as table</summary><div id="t-cost"></div></details>
     </div>
   </section>
 
-  <section class="card" data-chart>
+  <section class="card" data-chart id="tokens-card">
     <h2>Tokens by type</h2>
     <p class="sub">Input is every input token the model processed. Cache read and cache write are the parts of it served from or written to the prompt cache; the rest is uncached input.</p>
     <div class="legend" id="tok-legend"></div>
@@ -211,7 +226,17 @@ const TOKEN_TYPES = [
   { key: "cw", name: "Cache write" },
   { key: "o",  name: "Output" },
 ];
-const state = { agent: "__all", range: "all", kind: "all" };
+const state = { agent: "__all", range: "all", kind: "all", by: "all" };
+// How a call was made: who called (an agent or an app) and whether for a user. From the
+// script's "ct" field; fixed order, so each keeps its colour whatever the selection.
+const WAYS = [
+  { key: "obo", name: "Agent for a user", note: "an agent acting on a user's delegation: the token carries the agent in act.sub" },
+  { key: "agent", name: "Agent on its own", note: "an agent with its own token or API key, no user" },
+  { key: "user", name: "User directly", note: "a user's own token, through an app that is not an agent" },
+  { key: "app", name: "App on its own", note: "a client with its own credentials (a backend, a chatbot), no user" },
+  { key: "unknown", name: "Unidentified", note: "no caller on the event" },
+];
+const isAgentCall = (e) => e.ct === "obo" || e.ct === "agent";
 
 // ── formatting ──────────────────────────────────────────────────────────────
 const nf = new Intl.NumberFormat("en-US");
@@ -255,12 +280,13 @@ function rangeStart() {
   const back = { "24h": 864e5, "7d": 7 * 864e5, "30d": 30 * 864e5 }[state.range];
   return back ? Math.max(windowEnd - back, windowStart) : windowStart;
 }
-function selected() {
+function selected(allWays) {
   const start = rangeStart();
   return EVENTS.filter((e) =>
     (state.agent === "__all" || e.a === state.agent) &&
     e.t >= start && e.t <= windowEnd &&
-    (state.kind === "all" || (state.kind === "llm" ? e.k : !e.k)));
+    (state.kind === "all" || (state.kind === "llm" ? e.k : !e.k)) &&
+    (allWays || state.by === "all" || e.ct === state.by));
 }
 const isErr = (e) => e.st >= 400 || e.st === 0;
 
@@ -467,11 +493,12 @@ function rollup(name, rows, extra) {
 
 // ── pages: the overview (#) and one page per agent (#agent=<name>) ─────────
 // The address holds the page and the filters, so Back, reload and bookmarks work.
-function hashFor(agent) {
+function hashFor(agent, by) {
   const h = new URLSearchParams();
   if (agent && agent !== "__all") h.set("agent", agent);
   if (state.range !== "all") h.set("range", state.range);
   if (state.kind !== "all") h.set("kind", state.kind);
+  if ((by || state.by) !== "all") h.set("by", by || state.by);
   return "#" + h.toString();
 }
 function agentLink(td, name) {
@@ -487,7 +514,7 @@ function renderAll() {
   const s = summarize(rows);
   const llmRows = rows.filter((e) => e.k);
   const overview = state.agent === "__all";
-  const scope = overview ? "All agents" : state.agent;
+  const scope = overview ? "All callers" : state.agent;
 
   document.getElementById("title").textContent = overview ? DATA.title : state.agent;
   document.getElementById("crumb").hidden = overview;
@@ -495,16 +522,26 @@ function renderAll() {
   document.title = overview ? DATA.title : `${state.agent} · ${DATA.title}`;
 
   document.querySelectorAll(".card").forEach((c) => (c.style.opacity = 1));
-  document.getElementById("k-cost").textContent = fmtUsd(s.cost);
-  document.getElementById("k-cost-note").textContent =
-    `${scope} · ${s.costed ? fmtUsd(s.costed ? s.cost / s.costed : 0) + " per priced call" : "no priced calls"}`;
+  // Cost and tokens exist on LLM calls only (the gateway's llm-cost policy prices model
+  // calls): with Traffic on tool and API calls, say so rather than show zeros.
+  const toolsOnly = state.kind === "tool";
+  document.getElementById("k-cost").textContent = toolsOnly ? "–" : fmtUsd(s.cost);
+  document.getElementById("k-cost-note").textContent = toolsOnly
+    ? "Only LLM calls have a cost. Set Traffic to All calls or LLM calls to see it."
+    : `${scope} · ${s.costed ? fmtUsd(s.cost / s.costed) + " per priced call" : "no priced calls"}`;
+  document.getElementById("cost-card").hidden = toolsOnly;
+  document.getElementById("tokens-card").hidden = toolsOnly;
+  document.getElementById("calls-card").style.gridColumn = toolsOnly ? "1 / -1" : "";
+  const LLM_KEYS = new Set(["llm", "iu", "cr", "cw", "o", "tokens", "hit", "cost", "share"]);
+  const forTraffic = (cols) => (toolsOnly ? cols.filter((c) => !LLM_KEYS.has(c.key)) : cols);
 
   const tiles = [
-    ["Agent calls", fmtCompact(s.calls), "every gateway call"],
+    ["Gateway calls", fmtCompact(s.calls), "every call in the selection"],
     ["LLM calls", fmtCompact(s.llm), s.calls ? fmtPct(s.llm / s.calls) + " of calls" : ""],
-    ["Total tokens", fmtCompact(s.tokens), fmtCompact(s.o) + " output" +
-      (s.untokened ? ` · ${fmtInt(s.untokened)} LLM call${s.untokened === 1 ? "" : "s"} without token figures` : "")],
-    ["Cache hit rate", fmtPct(s.input ? s.cr / s.input : null), "input read from cache"],
+    toolsOnly ? ["Total tokens", "–", "LLM calls only"]
+      : ["Total tokens", fmtCompact(s.tokens), fmtCompact(s.o) + " output" +
+        (s.untokened ? ` · ${fmtInt(s.untokened)} LLM call${s.untokened === 1 ? "" : "s"} without token figures` : "")],
+    ["Cache hit rate", toolsOnly ? "–" : fmtPct(s.input ? s.cr / s.input : null), toolsOnly ? "LLM calls only" : "input read from cache"],
     ["End users", fmtInt(s.users.size), "served in the selection"],
     ["Errors", fmtInt(s.errors), s.calls ? fmtPct(s.errors / s.calls) + " of calls" : ""],
     ["Guardrail blocks", fmtInt(s.blocks), s.calls ? fmtPct(s.blocks / s.calls) + " of calls" : ""],
@@ -517,6 +554,56 @@ function renderAll() {
     t.append(el("div", { class: "label" }, label), el("div", { class: "value" }, value), el("div", { class: "note" }, note));
     tileHost.appendChild(t);
   }
+
+  // how calls were made: the four ways (and unidentified calls, when there are any)
+  // Always every way, whatever "Made by" says, so the chosen one is seen in context. One
+  // caller's page lists only the ways it uses (an agent never calls as an app).
+  const wayColor = (i, w) => (w.key === "unknown" ? "var(--axis)" : color(i + 1));
+  const allRows = selected(true);
+  const ways = WAYS.map((w) => ({ ...w, list: allRows.filter((e) => e.ct === w.key) }))
+    .filter((w) => w.list.length || (overview && w.key !== "unknown"));
+  document.getElementById("ways-sub").textContent =
+    `${scope}: who made each call, and whether for a user. Click a way to show only those calls` +
+    (state.by !== "all" ? "; click it again to show every call." : ".");
+  const wl = document.getElementById("ways-legend");
+  wl.textContent = "";
+  ways.forEach((w, i) => { const sp = el("span"); const sw = el("i", { class: "sw" }); sw.style.background = wayColor(i, w); sp.append(sw, w.name); wl.appendChild(sp); });
+  const waysMix = document.getElementById("ways-mix");
+  waysMix.textContent = "";
+  const total = allRows.length;
+  waysMix.setAttribute("aria-label", total ? ways.map((w) => `${w.name} ${fmtInt(w.list.length)} (${fmtPct(w.list.length / total)})`).join(", ") : "No calls");
+  if (!total) waysMix.appendChild(el("div", { class: "empty" }, "No calls in this selection"));
+  ways.forEach((w, i) => {
+    const n = w.list.length;
+    if (!total || !n) return;
+    const part = el("div", { tabindex: 0 });
+    part.style.flex = `${n} 1 0`;
+    part.style.background = wayColor(i, w);
+    part.style.color = w.key === "unknown" ? "var(--text-primary)" : `var(--ink-${i + 1})`;
+    if (state.by !== "all" && state.by !== w.key) part.style.opacity = 0.35;
+    const share = fmtPct(n / total);
+    if ((n / total) * waysMix.clientWidth > share.length * 8 + 16) part.textContent = share;
+    bindTip(part, w.name, () => [{ color: wayColor(i, w), value: fmtInt(n), name: share + " of calls" }]);
+    waysMix.appendChild(part);
+  });
+  const wayRows = ways.map((w, i) => rollup(w.name, w.list, { key: w.key, note: w.note, rank: ways.length - i,
+    callers: new Set(w.list.map((e) => e.a)).size, callShare: total ? w.list.length / total : 0 }));
+  const wayCols = [
+    { key: "name", label: "Way", render: (td, r) => td.appendChild(el("a", { class: "agent",
+        href: hashFor(state.agent, state.by === r.key ? "all" : r.key) }, r.name)) },
+    { key: "note", label: "What it means", dim: true, wrap: true, sort: false },
+    { key: "calls", label: "Calls", num: true, fmt: fmtInt },
+    { key: "callShare", label: "Share of calls", num: true, render: (td, r) => {
+        const m = el("span", { class: "meter" }); const f = el("i"); f.style.width = r.callShare * 100 + "%";
+        m.appendChild(f); td.append(m, fmtPct(r.callShare)); } },
+    { key: "llm", label: "LLM calls", num: true, fmt: fmtInt },
+    { key: "cost", label: "Cost", num: true, fmt: fmtUsd },
+    { key: "callers", label: "Callers", num: true, fmt: fmtInt },
+    { key: "users", label: "End users", num: true, fmt: fmtInt },
+    { key: "errors", label: "Errors", num: true, fmt: fmtInt },
+    { key: "blocks", label: "Blocked", num: true, fmt: fmtInt }];
+  table(document.getElementById("t-ways"), forTraffic(wayCols.filter((c) => overview || c.key !== "callers")),
+    wayRows, "rank");
 
   // time series
   const bk = buckets(rows);
@@ -600,7 +687,7 @@ function renderAll() {
   if (overview) userCols.splice(2, 0, { key: "agents", label: "Agents", dim: true });
   if (!byUser.some((r) => r.org)) userCols.splice(1, 1);  // no company_id configured
   byUser.forEach((r) => (r.share = r.cost));
-  table(document.getElementById("t-users"), userCols, byUser, "calls");
+  table(document.getElementById("t-users"), forTraffic(userCols), byUser, "calls");
 
   // guardrail blocks: one row per guardrail, leg and reason
   const blockRows = rows.filter((e) => e.g);
@@ -642,14 +729,20 @@ function renderAll() {
   const agentsCard = document.getElementById("agents-card");
   agentsCard.hidden = !overview;
   if (overview) {
-    const byAgent = [...groupBy(rows, (e) => e.a)].map(([a, list]) => rollup(a, list));
+    const byAgent = [...groupBy(rows, (e) => e.a)].map(([a, list]) => rollup(a, list, {
+      kindLabel: a === "(unidentified)" ? "–" : list.some(isAgentCall) ? "Agent" : "App",
+      own: list.filter((e) => e.ct === "agent" || e.ct === "app").length,
+      forUsers: list.filter((e) => e.ct === "obo" || e.ct === "user").length }));
     const totalCost = byAgent.reduce((a, r) => a + r.cost, 0);
     byAgent.forEach((r) => (r.share = r.cost));
-    table(document.getElementById("t-agents"), [
-      { key: "name", label: "Agent", render: (td, r) => agentLink(td, r.name) },
+    table(document.getElementById("t-agents"), forTraffic([
+      { key: "name", label: "Caller", render: (td, r) => agentLink(td, r.name) },
+      { key: "kindLabel", label: "Kind", dim: true },
       { key: "calls", label: "Calls", num: true, fmt: fmtInt },
+      { key: "own", label: "On its own", num: true, fmt: fmtInt },
+      { key: "forUsers", label: "For users", num: true, fmt: fmtInt },
       { key: "llm", label: "LLM calls", num: true, fmt: fmtInt },
-      ...tokenColumns,
+      { key: "tokens", label: "Tokens", num: true, fmt: fmtCompact },
       { key: "hit", label: "Cache hit", num: true, fmt: (v) => (v < 0 ? "–" : fmtPct(v)) },
       { key: "cost", label: "Cost", num: true, fmt: fmtUsd },
       { key: "share", label: "Share of cost", num: true, render: (td, r) => {
@@ -658,8 +751,8 @@ function renderAll() {
       { key: "users", label: "End users", num: true, fmt: fmtInt },
       { key: "errors", label: "Errors", num: true, fmt: fmtInt },
       { key: "blocks", label: "Blocked", num: true, fmt: fmtInt },
-      { key: "last", label: "Last call", fmt: (v) => (v ? fmtTime(v) : "–"), dim: true }],
-      byAgent, "cost", "No agent calls in this selection");
+      { key: "last", label: "Last call", fmt: (v) => (v ? fmtTime(v) : "–"), dim: true }]),
+      byAgent, toolsOnly ? "calls" : "cost", "No calls in this selection");
   }
 }
 
@@ -678,11 +771,16 @@ function init() {
     `Token figures come from the provider's usage block; cost from the gateway's llm-cost policy.`;
 
   const sel = document.getElementById("f-agent");
-  const agentCalls = [...groupBy(EVENTS, (e) => e.a)].sort((a, b) => b[1].length - a[1].length);
-  sel.appendChild(el("option", { value: "__all" }, `All agents (${agentCalls.length})`));
-  for (const [name] of agentCalls) sel.appendChild(el("option", { value: name }, name));
+  const callers = [...groupBy(EVENTS, (e) => e.a)].sort((a, b) => b[1].length - a[1].length);
+  sel.appendChild(el("option", { value: "__all" }, `All callers (${callers.length})`));
+  for (const [label, isAgent] of [["Agents", true], ["Apps", false]]) {
+    const group = el("optgroup", { label });
+    for (const [name, list] of callers) if (list.some(isAgentCall) === isAgent) group.appendChild(el("option", { value: name }, name));
+    if (group.children.length) sel.appendChild(group);
+  }
 
-  const controls = [["agent", "f-agent", "__all"], ["range", "f-range", "all"], ["kind", "f-kind", "all"]];
+  const controls = [["agent", "f-agent", "__all"], ["range", "f-range", "all"], ["kind", "f-kind", "all"],
+    ["by", "f-by", "all"]];
   // Reads the page and filters from the address; an unknown value falls back to the default.
   function fromHash() {
     const params = new URLSearchParams(location.hash.slice(1));

@@ -2,11 +2,12 @@
 
 `agent_dashboard.py` reads the events that the [moesif-claims-analytics](../policies/moesif-claims-analytics/README.md) gateway policy sends to Moesif, plus the gateway's own events for guardrail blocks, and builds a single HTML page from them. The page has two views:
 
-- **All agents** (the overview): totals across agents and an Agents table, one row per agent with its calls, tokens by type, cache hit rate, cost and share of cost, end users, errors and guardrail blocks. Click an agent's name to open its page.
-- **One agent** (`#agent=<name>`): the same charts and tables for that agent alone, with "← All agents" to go back.
+- **All callers** (the overview): totals across every caller, how the calls were made, and an Agents and apps table, one row per caller with its kind (agent or app), its calls on its own and for users, tokens, cache hit rate, cost and share of cost, end users, errors and guardrail blocks. Click a caller's name to open its page.
+- **One caller** (`#agent=<name>`): the same charts and tables for that agent or app alone, with "← All callers" to go back.
 
-For each agent you see:
+For each caller you see:
 
+- how its calls were made, in four ways (see below), with calls, share, LLM calls, cost, end users, errors and blocks for each
 - its calls through the gateway: LLM calls, plus the tool and API calls it makes (MCP, A2A, REST)
 - LLM cost (USD), from the gateway's `llm-cost` policy
 - tokens by type: uncached input, cache read, cache write, output, and the cache hit rate
@@ -16,7 +17,7 @@ For each agent you see:
 
 Individual calls aren't listed: the page links to a Moesif events workspace instead (`--live-events-url`), which is always current and shows each call in full.
 
-Filters for period (24 hours, 7 or 30 days, or the whole export) and traffic type are at the top, and the Agent filter switches pages too. The page and the filters are kept in the URL, so Back returns to the previous page, and a link or bookmark can point at one agent. Each chart has a table view. The page follows the system's light or dark theme and has a toggle.
+Filters for caller, period (24 hours, 7 or 30 days, or the whole export), traffic type and "Made by" (one of the four ways) are at the top; the Caller filter switches pages too, and clicking a way in "How calls were made" sets "Made by". The page and the filters are kept in the URL, so Back returns to the previous page, and a link or bookmark can point at one agent. Each chart has a table view. The page follows the system's light or dark theme and has a toggle.
 
 The script uses only the Python standard library, so it runs anywhere with Python 3.10 or later. The page it writes is self-contained, with no scripts or fonts loaded from elsewhere. Open it from disk or put it on any static host.
 
@@ -69,11 +70,18 @@ open gateway-setup/moesif-dashboard/out/agent-dashboard.html
 ## How the figures are worked out
 
 - **Left out.** `validate.sh`'s probe calls (model `probe`) and model-list calls (`/v1/models`), as in the Moesif Agent Usage charts: they are setup checks, not agent work. A probe that a guardrail blocked still counts, because the gateway's block event names no model.
+- **How a call was made.** Each call is one of four ways, from who called and whether for a user:
+  - *Agent for a user*: the token carries the agent in `act.sub` (an on-behalf-of token), or an agent's call names a user (the gateway's own guardrail-block events carry no claims).
+  - *Agent on its own*: an agent with its own token (`user_id` is the agent's id) or its application's API key, and no user.
+  - *User directly*: a user's own token, through a caller that is not an agent (for example the web app).
+  - *App on its own*: a caller that is not an agent, with no user: a client with its own credentials, such as the BOA backend or a chatbot with an API key.
+
+  An agent is an id in a Moesif profile with `user_type: agent`, a key of `agents.local.json`, an id seen in `act.sub`, or the agent such an id is learned from (see Agent). Every other caller is an app, so list API-key agents in `agents.local.json` (their calls carry only the application name). A `user_id` that is a profile with `user_type: app` is the client itself, never a person. Calls with no caller at all show as *Unidentified*.
 - **Agent.** The IS agent id: `act.sub`, or else the `user_id` when it is a known agent's id (an agent calling with its own token). Without either, the first field from `--agent-field`, mapped to the agent id it appears with on token calls. The id is then named through `agents.local.json` and the agents' Moesif profiles. Events that carry none of these are grouped as `(unidentified)`.
 - **User.** The `user_id`, shown as the name in its Moesif profile when there is one (two users with the same name get the start of their id appended). A call whose `user_id` is `anonymous` or the agent itself has no end user.
 - **LLM call.** An event whose `apiType` contains "llm", or that reports a model or token usage. Every other event counts as a tool or API call.
 - **Tokens.** Read from `metadata.aiTokenUsage`, the built-in event's nesting, which the policy uses too. Cache read is `cacheReadTokens` and cache write is `cacheCreationTokens`. Uncached input is `inputTokensTotal` minus both, so it means the same for every vendor (see the policy README for why `promptTokens` doesn't). The cache hit rate is cache read divided by all input.
-- **Model and cost.** `metadata.aiMetadata.model`, and the sum of `metadata.aiMetadata.llmCost`. Events without a price add nothing.
+- **Model and cost.** `metadata.aiMetadata.model`, and the sum of `metadata.aiMetadata.llmCost`. Events without a price add nothing. Only LLM calls have a price, so with Traffic set to tool and API calls the page hides cost and tokens instead of showing zeros.
 - **Errors.** Response status 400 or above.
 - **Guardrail blocks.** A guardrail that blocks a call ends it before the policy's response phase, so the policy never reports it. The script reads the gateway's own event for these instead (`metadata.isGuardrailHit`, no `metadata.source`): `guardrailName`, and from `metadata.error` the guardrail's `reason` and the `direction` (Request or Response). An LLM block answers HTTP 422 and also counts as an error. MCP tool-result screening answers HTTP 200 with an error result, so it counts as a block (on the response) but not as an error. Gateway builds before Dec 2026 send only the guardrail's name. The gateway's event carries no claims, so a block is assigned to its agent through `user_id` or the application name, like an API-key call; an MCP block names neither and shows as `(unidentified)`. Blocked calls stay out of the Models table, since they never reached a model. A block the policy did report, matched on `correlationId`, is not counted twice.
 
@@ -84,6 +92,8 @@ With an API key, an LLM call names no person (`user_id` is `anonymous`), so the 
 ## Names (Moesif user profiles)
 
 Moesif events carry ids. `server` sends Moesif a profile per id when `MOESIF_APPLICATION_ID` is set in `server/.env`: each customer's at sign-in (`name`, `country`, `team`, `account_type`, `user_type: customer`), and the agents' at startup (`name`, `user_type: agent`, from `MOESIF_AGENT_PROFILES`). The script reads those profiles to put names on the page, and Moesif's own views can use them too (user metadata). A customer's profile appears after their next sign-in.
+
+A client that calls with its own token, such as the BOA backend's client-credentials calls to the transactions API, has its client id as `user_id`. It appears in the Agents and apps table as an app, named from its Moesif profile if it has one (any profile with a `name`). `server` sends its own (`user_type: app`, named by `MOESIF_SERVER_NAME`, default "BOA Backend") at startup, keyed by `SERVER_APP_CLIENT_ID`. Only profiles with `user_type: agent` decide which ids count as agents.
 
 ## Privacy
 

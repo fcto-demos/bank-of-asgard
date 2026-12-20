@@ -164,12 +164,22 @@ class Normalizer:
 
     def __init__(self, agent_fields: list[str], user_field: str, agent_names: dict[str, str],
                  pseudonymize: bool, user_names: dict[str, str] | None = None,
-                 aliases: dict[str, str] | None = None):
+                 aliases: dict[str, str] | None = None, caller_names: dict[str, str] | None = None,
+                 agent_ids: set[str] | None = None, app_ids: set[str] | None = None):
         self.agent_fields = agent_fields
         self.user_field = user_field
         self.agent_names = agent_names
         self.user_names = user_names or {}
         self.aliases = aliases or {}  # application name or client id -> IS agent id
+        # Display names only: any named Moesif profile, so a client that calls with its own
+        # token (the BOA backend) shows its name. Never used to decide who is an agent.
+        self.caller_names = caller_names or {}
+        # Who is an agent: profiles with user_type agent and agents.local.json keys (both in
+        # agent_names), act.sub ids, and the agent ids aliases point to. A caller that is none
+        # of these is an app. app_ids: profiles with user_type app, a client, never a person.
+        self.agent_ids = (set(agent_names) | set(agent_names.values()) | set(self.aliases.values())
+                          | (agent_ids or set()))
+        self.app_ids = app_ids or set()
         self._key = secrets.token_bytes(32) if pseudonymize else None
 
     def agent_id(self, event: dict, user_raw: str | None) -> str | None:
@@ -178,7 +188,7 @@ class Normalizer:
         act = first_value(event, [ACT_FIELD])
         if act:
             return act
-        if user_raw and user_raw in self.agent_names:
+        if user_raw and user_raw in self.agent_ids:
             return user_raw
         raw = first_value(event, self.agent_fields)
         return self.aliases.get(raw, raw) if raw else None
@@ -197,12 +207,14 @@ class Normalizer:
 
         user_raw = first_value(event, [self.user_field])
         agent_raw = self.agent_id(event, user_raw)
-        agent = self.agent_names.get(agent_raw or "", agent_raw or UNKNOWN_AGENT)
+        key = agent_raw or ""
+        agent = self.agent_names.get(key) or self.caller_names.get(key) or agent_raw or UNKNOWN_AGENT
 
         # With an agent's own token the token's subject is the agent, not a person, and with
         # an API key there is no user at all ("anonymous"): such a call has no end user.
         credential = first_value(event, ["metadata.auth.credentialId"])
-        if not user_raw or user_raw in (ANONYMOUS, agent_raw, credential):
+        if (not user_raw or user_raw in (ANONYMOUS, agent_raw, credential)
+                or user_raw in self.agent_ids or user_raw in self.app_ids):
             user = NO_USER
         else:
             user = self._user_label(user_raw)
@@ -218,9 +230,21 @@ class Normalizer:
             "st": int(_num(dig(event, "response.status")) or 0),
             "d": _num(md.get("duration")),
         })
+        record["ct"] = self.call_type(agent_raw, user != NO_USER)
         if md.get("isGuardrailHit") is True:
             record.update(guardrail_fields(md, record["st"]))
         return record
+
+    def call_type(self, caller: str | None, has_user: bool) -> str:
+        """How the call was made: an agent for a user (obo), an agent on its own (agent), a
+        user directly through an app (user), or an app on its own (app). An agent call whose
+        event names a user is on that user's behalf even without act.sub: the gateway's own
+        events (guardrail blocks) carry no claims."""
+        if caller is None:
+            return "user" if has_user else "unknown"
+        if caller in self.agent_ids:
+            return "obo" if has_user else "agent"
+        return "user" if has_user else "app"
 
     @staticmethod
     def _usage(md: dict[str, Any]) -> dict[str, Any]:
@@ -497,7 +521,42 @@ def sample_events(now: datetime, days: int = 7) -> tuple[list[dict], dict[str, s
             "user_id": user_id,
             "metadata": md,
         })
+    events.extend(sample_app_events(rng, start, days, users))
     return events, agents
+
+
+SAMPLE_CALLERS = {"boa-backend-client": "BOA Backend", "boa-web-client": "Bank of Asgard web app"}
+
+
+def sample_app_events(rng: random.Random, start: datetime, days: int, users: list[str]) -> list[dict]:
+    """Calls no agent makes: the backend with its own client-credentials token (an app), a
+    chatbot with its API key (an app, LLM), and customers with their own token through the
+    web app (users directly)."""
+    out = []
+    shapes = [  # (count, user, credential, application, api, api type, priced)
+        (160, None, "boa-backend-client", None, "Transactions API", "RestApi", False),
+        (90, None, None, "AI Chatbot (Anthropic)", "Bank of Asgard - LLM v1 (passthrough)", "LlmProxy", True),
+        (120, "user", "boa-web-client", None, "Transactions API", "RestApi", False),
+    ]
+    for count, who, credential, app, api, kind, priced in shapes:
+        for _ in range(count):
+            when = start + timedelta(seconds=rng.uniform(0, days * 86400))
+            md: dict[str, Any] = {"apiName": api, "apiType": kind, "source": SOURCE,
+                                  "duration": rng.randint(40, 900)}
+            if credential:
+                md["auth"] = {"authenticated": True, "type": "jwt", "credentialId": credential}
+            if app:
+                md.update(applicationName=app, auth={"authenticated": True, "type": "apikey"})
+            if priced:
+                prompt, output = rng.randint(30, 600), rng.randint(40, 500)
+                md["aiMetadata"] = {"model": "claude-haiku-5-5", "llmCost": round(prompt * 1e-6 + output * 5e-6, 7)}
+                md["aiTokenUsage"] = {"promptTokens": prompt, "completionTokens": output,
+                                      "inputTokensTotal": prompt, "totalTokens": prompt + output}
+            user_id = rng.choice(users) if who else (credential or ANONYMOUS)
+            out.append({"request": {"time": when.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3], "verb": "POST"},
+                        "response": {"status": rng.choices([200, 500], weights=[98, 2])[0]},
+                        "user_id": user_id, "metadata": md})
+    return out
 
 
 # ── Output ───────────────────────────────────────────────────────────────────
@@ -612,8 +671,11 @@ def main() -> int:
     agent_names = load_agent_names(args.agents)
     window = (resolve_time(args.date_from, now), resolve_time(args.date_to, now))
 
+    caller_names: dict[str, str] = {}  # any named profile: display names for callers
+    app_ids: set[str] = set()  # profiles with user_type app: clients, never people
     if args.sample:
         raw, agent_names = sample_events(now)
+        caller_names, app_ids = dict(SAMPLE_CALLERS), {"boa-backend-client"}
         window = ((now - timedelta(days=7)).isoformat(timespec="seconds"),
                   now.isoformat(timespec="seconds"))
     elif args.events_file:
@@ -648,23 +710,29 @@ def main() -> int:
         # Agents are Moesif users too: read the profiles of the act.sub ids as well, so an
         # agent that only ever acts for users still gets its name.
         ids = {u for u in (first_value(e, [args.user_field]) for e in raw) if u and u != ANONYMOUS}
-        profile_agents, user_names = profile_names(fetch_profiles(client, sorted(ids | act_ids)))
+        profiles = fetch_profiles(client, sorted(ids | act_ids))
+        profile_agents, user_names = profile_names(profiles)
+        caller_names = {uid: str(m["name"]) for uid, m in profiles.items()}
+        app_ids = {uid for uid, m in profiles.items() if m.get("user_type") in ("app", "service")}
         agent_names = {**profile_agents, **agent_names}  # agents.local.json wins
     aliases = learn_aliases(raw, fallback_fields, args.user_field, set(agent_names) | act_ids)
     normalize = Normalizer(fallback_fields, args.user_field, agent_names,
-                           args.pseudonymize_users, user_names, aliases)
+                           args.pseudonymize_users, user_names, aliases, caller_names,
+                           act_ids, app_ids)
     records = [r for r in (normalize(e) for e in raw) if r is not None]
     render(records, args.title, window, args.sample, args.out, args.live_events_url)
 
     agents = sorted({r["a"] for r in records})
-    print(f"Wrote {args.out} ({len(records)} events, {len(agents)} agents: {', '.join(agents) or '-'})")
+    print(f"Wrote {args.out} ({len(records)} events, {len(agents)} callers: {', '.join(agents) or '-'})")
     if UNKNOWN_AGENT in agents:
         print(f"  note: some events carry none of {args.agent_fields or DEFAULT_AGENT_FIELDS};"
               f" they show as {UNKNOWN_AGENT}.", file=sys.stderr)
-    unnamed = [a for a in agents if a not in agent_names.values() and a != UNKNOWN_AGENT]
+    named = set(agent_names.values()) | set(caller_names.values()) | {UNKNOWN_AGENT}
+    unnamed = [a for a in agents if a not in named]
     if unnamed:
-        print(f"  note: {len(unnamed)} agent identifier(s) have no name; add them to"
-              f" {DEFAULT_AGENTS.name} (see agents.sample.json).", file=sys.stderr)
+        print(f"  note: shown as found on the events: {', '.join(unnamed)}. Name an agent in"
+              f" {DEFAULT_AGENTS.name} (see agents.sample.json), an app with a Moesif profile;"
+              " an id with neither counts as an app when it calls without a user.", file=sys.stderr)
     return 0
 
 

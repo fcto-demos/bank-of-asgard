@@ -28,7 +28,7 @@
 import axios from "axios";
 import fs from "fs";
 
-import { MOESIF_AGENT_PROFILES, MOESIF_API_BASE, MOESIF_APPLICATION_ID } from "./config.js";
+import { CLIENT_ID, MOESIF_AGENT_PROFILES, MOESIF_API_BASE, MOESIF_APPLICATION_ID, MOESIF_SERVER_NAME } from "./config.js";
 
 const CUSTOM_SCHEMA = "urn:scim:schemas:extension:custom:User";
 const WSO2_SCHEMA = "urn:scim:wso2:schema";
@@ -104,21 +104,35 @@ export function agentProfiles(actorNamesPath) {
   return [...names].map(([id, name]) => ({ user_id: id, metadata: { name, user_type: "agent" } }));
 }
 
-/** Sends the agents' profiles, once at startup. Never throws. */
+/**
+ * This server's own profile: its client-credentials calls carry its client id as user_id.
+ * user_type "app" tells the dashboards it is a client calling on its own, not an agent or a
+ * person.
+ */
+export function serverProfile() {
+  return CLIENT_ID && MOESIF_SERVER_NAME
+    ? [{ user_id: CLIENT_ID, metadata: { name: MOESIF_SERVER_NAME, user_type: "app" } }]
+    : [];
+}
+
+/** Sends the agents' profiles and this server's own, once at startup. Never throws. */
 export async function syncAgents(actorNamesPath, logger) {
   if (!moesifEnabled()) {
     logger.info("moesif: MOESIF_APPLICATION_ID not set, user profiles are not sent");
     return;
   }
-  const profiles = agentProfiles(actorNamesPath);
-  if (profiles.length === 0) {
+  const agents = agentProfiles(actorNamesPath);
+  if (agents.length === 0) {
     logger.info("moesif: no agent ids known (MOESIF_AGENT_PROFILES), no agent profiles sent");
+  }
+  const profiles = [...agents, ...serverProfile()];
+  if (profiles.length === 0) {
     return;
   }
   try {
     await sendProfiles(profiles);
-    logger.info({ agents: profiles.map((p) => p.metadata.name) }, "moesif: agent profiles updated");
+    logger.info({ profiles: profiles.map((p) => p.metadata.name) }, "moesif: agent and app profiles updated");
   } catch (error) {
-    logger.warn({ status: error.response?.status, message: error.message }, "moesif: could not update the agent profiles");
+    logger.warn({ status: error.response?.status, message: error.message }, "moesif: could not update the agent and app profiles");
   }
 }

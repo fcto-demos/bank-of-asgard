@@ -43,6 +43,9 @@ export const MOESIF_APPLICATION_ID = (process.env.MOESIF_APPLICATION_ID || "").t
 export const MOESIF_API_BASE = (process.env.MOESIF_API_BASE || "https://api.moesif.net").replace(/\/+$/, "");
 // "<agent id>=<name>,..." — the agents' own ids (the sub of their tokens) and display names.
 export const MOESIF_AGENT_PROFILES = process.env.MOESIF_AGENT_PROFILES || "";
+// The name of this server's own profile (user_type "app"), keyed by its client id: its
+// client-credentials calls (e.g. to the transactions API) are recorded under that id.
+export const MOESIF_SERVER_NAME = (process.env.MOESIF_SERVER_NAME || "BOA Backend").trim();
 // Express "trust proxy" setting — set to 1 when running behind a single load balancer so
 // rate limiting sees the real client IP. Unset = don't trust X-Forwarded-For.
 const trustProxy = (process.env.TRUST_PROXY || "").trim();
