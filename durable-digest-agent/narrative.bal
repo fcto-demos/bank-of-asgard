@@ -3,11 +3,10 @@ import ballerinax/ai.anthropic;
 
 // The model is reached through the WSO2 AI Gateway's Anthropic-compatible LLM proxy, never
 // Anthropic directly, exactly as in durable-tax-agent/connections.bal. It gets only the digest's
-// totals: no token, no transactions, no tools, so there is nothing it could act on.
+// totals: no token, no transactions, no tools, so there is nothing it could act on. A provider
+// is built for each call, with that run's credential (llm_auth.bal): a bearer token is fixed for
+// the provider's life.
 final anthropic:ANTHROPIC_MODEL_NAMES gatewayModel = check llmModel.ensureType();
-
-final anthropic:ModelProvider digestModel = check new (apiKey = gatewayApiKey, modelType = gatewayModel,
-    serviceUrl = string `${gatewayBaseUrl}/v1`, maxTokens = 400);
 
 // The instructions go in the system message and the figures in the user message, through a plain
 // chat call. Not `generate`: it asks the model to return a typed value through a forced
@@ -25,7 +24,10 @@ const string DIGEST_INSTRUCTIONS = "You write the Bank of Asgard's daily spendin
 final readonly & string[] ECHO_MARKERS = ["3 to 5", "sentences", "markdown", "financial advice",
     "quoting the figures", "spending digest for"];
 
-isolated function modelNarrative(Digest digest, CategorySpend[] categories) returns string|error {
+isolated function modelNarrative(Digest digest, CategorySpend[] categories, anthropic:AuthConfig auth)
+        returns string|error {
+    anthropic:ModelProvider digestModel = check new (auth, gatewayModel,
+        serviceUrl = string `${gatewayBaseUrl}/v1`, maxTokens = 400);
     string figures = string `Period: ${digest.periodStart} to ${digest.periodEnd}
 Total spent: ${digest.total} ${digest.currency} over ${digest.transactionCount} payments
 Spending by category, largest first (JSON): ${categories.toJsonString()}`;

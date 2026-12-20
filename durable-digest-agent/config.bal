@@ -54,8 +54,17 @@ configurable string transactionsApiUrl = ?;
 # The LLM gateway proxy that fronts Anthropic, without a trailing slash. Same as the tax agent's.
 configurable string gatewayBaseUrl = ?;
 
-# The API key the gateway issued for that proxy.
-configurable string gatewayApiKey = ?;
+# How the model call is authenticated at the gateway (llm_auth.bal): "apikey" sends
+# `gatewayApiKey`; "identity" sends a token naming the customer and this agent, exchanged from the
+# run's delegated token for `llmAudience` (this agent's own token if the exchange fails).
+configurable string gatewayAuth = GATEWAY_AUTH_APIKEY;
+
+# The API key the gateway issued for that proxy. Required when `gatewayAuth` is "apikey".
+configurable string gatewayApiKey = "";
+
+# The audience the LLM gateway's jwt-auth requires, for example `llm_gateway`. It must be one of
+# the digest app's audiences in the identity provider. Used when `gatewayAuth` is "identity".
+configurable string llmAudience = "llm_gateway";
 
 # The Anthropic model name: the `model` from the repo's `llm_config.yaml`.
 configurable string llmModel = ?;
@@ -108,6 +117,15 @@ isolated function decodeEncryptionKey(string encoded, string name) returns byte[
 function init() returns error? {
     if manageScope.trim() == "" || summaryScope.trim() == "" {
         return error("manageScope and summaryScope must be set");
+    }
+    if gatewayAuth != GATEWAY_AUTH_APIKEY && gatewayAuth != GATEWAY_AUTH_IDENTITY {
+        return error("gatewayAuth must be \"apikey\" or \"identity\"");
+    }
+    if gatewayAuth == GATEWAY_AUTH_APIKEY && gatewayApiKey.trim() == "" {
+        return error("gatewayApiKey must be set when gatewayAuth is \"apikey\"");
+    }
+    if gatewayAuth == GATEWAY_AUTH_IDENTITY && llmAudience.trim() == "" {
+        return error("llmAudience must be set when gatewayAuth is \"identity\"");
     }
     if digestDays < 1 || digestDays > 31 {
         return error("digestDays must be between 1 and 31");

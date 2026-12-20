@@ -60,7 +60,9 @@ manageScope = "manage_spending_digest"
 summaryScope = "read_spending_summary"
 transactionsApiUrl = "http://localhost:8010"
 gatewayBaseUrl = "https://gateway.example.com/boa-llm-v1"
-gatewayApiKey = "<the gateway API key, as for the tax agent>"
+gatewayAuth = "apikey"            # or "identity": see "Who the model call is recorded as"
+gatewayApiKey = "<the gateway API key, as for the tax agent>"   # apikey mode only
+# llmAudience = "llm_gateway"     # identity mode: the LLM gateway's audience
 llmModel = "claude-haiku-5-5"
 appOrigin = "http://localhost:5173"
 databasePath = "./data/digest"
@@ -96,6 +98,8 @@ Customers' refresh tokens are bound to this key. If you replace or lose it, ever
 4. Once the log reports none left, remove both `previous…` settings.
 
 For a deployment, inject these keys and the other secrets from a secret store as environment variables (`BAL_CONFIG_VAR_<NAME>`, for example `BAL_CONFIG_VAR_TOKENENCRYPTIONKEY`), not in `Config.toml`. The demo scripts make `data/` owner-only (`chmod 700`).
+
+**Who the model call is recorded as.** With `gatewayAuth = "apikey"`, the gateway sees the API key's application and no user. With `gatewayAuth = "identity"`, each run exchanges the customer's delegated token at the identity provider (RFC 8693: that token as subject, the agent's own token as actor) for one whose only audience is `llmAudience`. The model call then carries the customer as `sub` and the digest agent as `act.sub`, and the gateway's analytics record it as the agent working for that customer. The exchanged token is held in memory for the run only, never in Temporal's history or the database. If the exchange fails, or the agent restarted between the run's two activities, the call carries the agent's own token and is recorded as the agent alone. The token audit shows `token_exchange_initiated`, `token_exchanged` (or `token_exchange_failed`) and the `llm_call` with the token type it used. The digest app needs the **token exchange** grant and the `llm_gateway` audience in the identity provider, and the gateway needs `jwt-auth` on the LLM proxy (see [gateway-setup/README.md](../gateway-setup/README.md)).
 
 ## Run
 

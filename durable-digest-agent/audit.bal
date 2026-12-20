@@ -34,6 +34,9 @@ const string AGENT_TOKEN = "AGENT_TOKEN";
 const string OBO_TOKEN = "OBO_TOKEN";
 const string REFRESH_TOKEN = "REFRESH_TOKEN";
 const string API_KEY = "API_KEY";
+// The delegated token exchanged for the LLM gateway: still the customer and this agent, with the
+// gateway as its only audience (llm_auth.bal).
+const string EXCHANGED_TOKEN = "EXCHANGED_TOKEN";
 const string DPOP_BINDING = "DPoP";
 
 # One token-lifecycle hop.

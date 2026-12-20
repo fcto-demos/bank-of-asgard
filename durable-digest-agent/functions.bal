@@ -136,6 +136,17 @@ isolated function collectWithToken(string subscriptionKey) returns CollectResult
     SpendingSummary summary = check fetched;
     string digestId = check insertDigest(subscription.sub, summary);
     rememberRunTransaction(digestId, transactionId);
+    if gatewayAuth == GATEWAY_AUTH_IDENTITY {
+        // The model call (writeNarrative) is made for this customer too. The exchanged token is
+        // held in memory for it; on failure that call carries the agent's own token.
+        string|error llmToken = exchangeForLlm(token.access_token, subscription.sub, transactionId);
+        if llmToken is string {
+            rememberLlmToken(digestId, llmToken);
+        } else {
+            log:printWarn("Could not get a token for the LLM gateway for this customer", digestId = digestId,
+                    'error = llmToken);
+        }
+    }
     log:printInfo("Spending summary collected", subscriptionKey = subscriptionKey, digestId = digestId,
             categories = summary.categories.length());
     return {outcome: OUTCOME_OK, digestId};
@@ -150,9 +161,15 @@ isolated function collectWithToken(string subscriptionKey) returns CollectResult
 isolated function writeNarrative(string digestId) returns string|error {
     Digest digest = check digestById(digestId);
     CategorySpend[] categories = check digest.categoriesJson.fromJsonStringWithType();
-    string|error narrative = modelNarrative(digest, categories);
-    emitTokenEvent({event: "llm_call", origin: DIGEST_ACTOR, destination: LLM_GATEWAY_ACTOR,
-        transactionId: takeRunTransaction(digestId), token: gatewayApiKey, tokenType: API_KEY,
+    string transactionId = takeRunTransaction(digestId);
+    LlmCredential|error credential = llmCredential(digestId, transactionId);
+    string|error narrative = credential is LlmCredential ? modelNarrative(digest, categories, credential.auth)
+        : credential;
+    boolean forCustomer = credential is LlmCredential && credential.forCustomer;
+    emitTokenEvent({event: "llm_call", origin: DIGEST_ACTOR, destination: LLM_GATEWAY_ACTOR, transactionId,
+        token: credential is LlmCredential ? credential.token : (),
+        tokenType: credential is LlmCredential ? credential.tokenType : (),
+        sub: forCustomer ? digest.sub : (), act: forCustomer ? DIGEST_ACTOR : (),
         success: narrative is string, 'error: narrative is error ? narrative.message() : ()});
     string outcome = OUTCOME_OK;
     string text;
@@ -165,6 +182,8 @@ isolated function writeNarrative(string digestId) returns string|error {
         outcome = OUTCOME_FALLBACK;
     }
     check completeDigest(digestId, text);
+    // Kept until the digest is stored, so a retried activity can use it again.
+    forgetLlmToken(digestId);
     check recordRunOutcome(digest.sub, outcome);
     return outcome;
 }
