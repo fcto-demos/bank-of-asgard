@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # validate.sh — Bank of Asgard pre-flight check
-# Usage: ./scripts/validate.sh
+# Usage: ./demo_scripts/validate.sh [langchain-agent|autogen-agent|strands-agent]
+#   With an agent, only that implementation's venv and import are checked (start-demo.sh
+#   passes the one it starts); without, all three.
 # Exits 0 if all required checks pass, 1 if any errors are found.
 
 set -euo pipefail
@@ -19,6 +21,9 @@ PORT_TAX=8014
 PORT_SLIDES=8027
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
+
+# Agent implementations to check: the one given, or all three.
+AGENTS="${1:-langchain-agent autogen-agent strands-agent}"
 
 ERRORS=0
 WARNINGS=0
@@ -123,7 +128,7 @@ check_venv "$ROOT/transactions-api/venv/bin/python" \
     "transactions-api" \
     "cd transactions-api && python3.13 -m venv venv && venv/bin/pip install -r requirements.txt"
 
-for agent in langchain-agent autogen-agent strands-agent; do
+for agent in $AGENTS; do
     check_venv "$ROOT/transactions-agent/$agent/venv/bin/python" \
         "transactions-agent/$agent" \
         "python3.13 -m venv transactions-agent/$agent/venv && transactions-agent/$agent/venv/bin/pip install -r transactions-agent/$agent/requirements.txt"
@@ -202,7 +207,7 @@ section "Service import check (dry run)"
 
 AGENT_DIR="$ROOT/transactions-agent"
 
-for agent in langchain-agent autogen-agent strands-agent; do
+for agent in $AGENTS; do
     py="$AGENT_DIR/$agent/venv/bin/python"
     if [[ ! -f "$py" ]]; then
         warn "$agent — skipped (no venv)"

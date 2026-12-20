@@ -125,4 +125,5 @@ function init() returns error? {
     check createTables();
     check resealStoredTokens();
     check startTicker();
+    startTemporalWatchdog();
 }

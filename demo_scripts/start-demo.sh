@@ -109,11 +109,7 @@ fi
 echo -e "\n${BOLD}Bank of Asgard — demo launcher${NC}"
 echo    "────────────────────────────────────────"
 
-# ── Pre-flight (includes port checks — exits immediately on any failure) ───────
-section "Running pre-flight checks"
-"$SCRIPT_DIR/validate.sh" || die "Pre-flight failed — fix the issues above first."
-
-# ── Agent selection (only reached if all checks pass) ─────────────────────────
+# ── Agent selection (first, so the pre-flight checks only the chosen agent) ────
 section "Agent selection"
 
 if [[ -z "$AGENT_ARG" ]]; then
@@ -139,6 +135,12 @@ case "$AGENT_ARG" in
     strands|strands-agent)     AGENT="strands-agent"   ;;
     *) die "Unknown agent '$AGENT_ARG'. Choose: langchain, autogen, or strands." ;;
 esac
+
+# ── Pre-flight (includes port checks — exits immediately on any failure) ───────
+# Only the chosen agent's import is checked: another framework may not support this
+# configuration (e.g. GATEWAY_AUTH_MODE=identity is langchain-only).
+section "Running pre-flight checks"
+"$SCRIPT_DIR/validate.sh" "$AGENT" || die "Pre-flight failed — fix the issues above first."
 
 # ── AMP instrumentation selection ────────────────────────────────────────────
 AMP_SUPPORTED=false
@@ -513,7 +515,10 @@ if $TAX_ENABLED; then
      fi
      # --sticky: use the versions in Dependencies.toml, not the newest patch on Central —
      # ballerina/ai 1.17.1 broke loading ballerina/workflow 1.0.4 ("failed to load the
-     # module ... from its BIR due to: unexpected type: other").
+     # module ... from its BIR due to: unexpected type: other"). The same error follows a
+     # Ballerina upgrade (2201.14.2 can't load workflow 1.0.4): then re-resolve once with
+     # `bal build --observability-included` (no --sticky) in each durable agent and keep
+     # the new Dependencies.toml.
      cd "$TAX_DIR" && exec bal run --sticky $OBSERVABILITY_FLAG > "$LOG_DIR/tax.log" 2>&1) &
     TAX_PID=$!
     echo "tax:$TAX_PID" >> "$PID_FILE"

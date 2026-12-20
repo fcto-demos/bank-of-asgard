@@ -108,6 +108,8 @@ bal run
 
 The Temporal UI (`http://localhost:8233`) shows each run (`digest-…`) and its two activities.
 
+If Temporal stops while the agent runs (a reboot, a closed terminal), the agent exits after about a minute with `Lost the connection to Temporal: exiting` in its log, instead of polling the dead server forever. Every 30 seconds it asks Temporal for an instance that never exists: "not found" means Temporal is up, and any other error, which comes only after the client's own retries, means it is gone. Start Temporal again, then the agent (`./demo_scripts/restart.sh tax` starts Temporal if needed, then `./demo_scripts/restart.sh digest`). The durable tax agent does the same.
+
 ## Token Flow page
 
 The agent appends its token events to the demo's shared audit trail, `.demo-logs/token-audit.jsonl` at the repo root, in the same format as the Python services, so the **Token Flow** page shows them. Each consent is one transaction (`consent-…`) and each run another (`run-…`):

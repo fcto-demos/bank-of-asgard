@@ -46,4 +46,5 @@ function init() returns error? {
     if reviewDeadlineMinutes < 1 {
         return error("reviewDeadlineMinutes must be at least 1");
     }
+    startTemporalWatchdog();
 }
