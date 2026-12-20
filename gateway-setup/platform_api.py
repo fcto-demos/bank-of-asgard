@@ -4,7 +4,8 @@ Import, don't execute — see provision.py and teardown.py.
 
 Ported from aigw-guardrails-demo/scripts/python/platform_api.py (same BFF login and
 proxy path, same deploy/probe logic), minus everything specific to that demo's own
-compose stacks. Standard library only, so nothing needs installing to run it.
+compose stacks. Standard library only, so nothing needs installing to run it, but it needs
+Python 3.13: run it from gateway-setup/venv (python3.13 -m venv gateway-setup/venv).
 """
 from __future__ import annotations
 
@@ -22,6 +23,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+if sys.version_info < (3, 13):
+    sys.exit(f"gateway-setup needs Python 3.13+, not {sys.version.split()[0]}: "
+             "python3.13 -m venv gateway-setup/venv, then run it with gateway-setup/venv/bin/python")
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -57,7 +62,7 @@ def _load_settings() -> dict[str, str]:
     if not ENV_FILE.exists():
         ENV_FILE.write_text(ENV_EXAMPLE.read_text())
         print(f"created {ENV_FILE.relative_to(ROOT)} from {ENV_EXAMPLE.name} — fill it in "
-              f"(python3 ./gateway-setup/provision.py --list-targets helps find the ids)")
+              f"(gateway-setup/venv/bin/python ./gateway-setup/provision.py --list-targets helps find the ids)")
     return read_env_file(ENV_FILE)
 
 

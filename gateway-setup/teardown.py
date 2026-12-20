@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Remove everything gateway-setup/provision.py created, in reverse order.
 
-    python3 ./gateway-setup/teardown.py              undeploy and delete the Bank of Asgard resources
-    python3 ./gateway-setup/teardown.py --dry-run    show what would be removed
-    python3 ./gateway-setup/teardown.py --force      also remove same-named resources it did not create
+    gateway-setup/venv/bin/python ./gateway-setup/teardown.py              undeploy and delete the Bank of Asgard resources
+    gateway-setup/venv/bin/python ./gateway-setup/teardown.py --dry-run    show what would be removed
+    gateway-setup/venv/bin/python ./gateway-setup/teardown.py --force      also remove same-named resources it did not create
 
 Only resources whose description carries provision.py's marker are touched (unless
 --force); a provider reused through EXISTING_LLM_PROVIDER_ID is never deleted, and the

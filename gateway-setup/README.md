@@ -87,17 +87,23 @@ Leave a guardrail out of `V2_GUARDRAILS` if your gateway lacks its setting. Some
 
 ## Install
 
+The installer is standard library only, but needs Python 3.13. Create its venv once:
+
+```bash
+python3.13 -m venv gateway-setup/venv                # gitignored; nothing to install into it
+```
+
 ```bash
 # 1. Settings: the first run creates gateway-setup/.env (gitignored) from the example.
 read -rs ADMIN_PASSWORD && export ADMIN_PASSWORD      # AI Workspace admin password (not echoed, not in history)
-python3 ./gateway-setup/provision.py --list-targets          # projects and gateway ids
+gateway-setup/venv/bin/python ./gateway-setup/provision.py --list-targets          # projects and gateway ids
 $EDITOR gateway-setup/.env                           # AIW_URL, PROJECT_ID, *_GATEWAY_IDS, provider key...
 
 # 2. Read-only pre-flight: settings, project, gateways, policies, id/context collisions
-python3 ./gateway-setup/provision.py --check
+gateway-setup/venv/bin/python ./gateway-setup/provision.py --check
 
 # 3. Install (idempotent: run it again after any change)
-python3 ./gateway-setup/provision.py --write-env             # --env-file .env.is to update a start-demo profile
+gateway-setup/venv/bin/python ./gateway-setup/provision.py --write-env             # --env-file .env.is to update a start-demo profile
 ```
 
 Then:
@@ -113,7 +119,7 @@ Useful options:
 |---|---|
 | `--only llm,mcp,a2a,api` | Install just some parts. By default the LLM part always runs; MCP and the REST API run when their gateway lists are set, and A2A when `A2A_CONTROLLER_URL` is. `--only a2a` skips AI Workspace entirely. |
 | `--create-project` | Create `PROJECT_ID` if it does not exist. |
-| `--rotate-keys` | Issue new API keys. Otherwise a key from a previous run is kept as long as the gateway accepts it, so re-running never breaks running agents. |
+| `--rotate-keys` | Issue new API keys. Otherwise a working key is never replaced, so re-running never breaks running agents. The installer first tries the key each service is configured with today (its `.env`, or `gatewayApiKey` in `durable-tax-agent/Config.toml`), including keys made by hand in the console, then the one in `out/state.json`. A key in use that the gateway accepts is recorded in `out/state.json`, and the installer reminds you to check in the console that it belongs to the service's application, since the application is what names the agent in analytics. If every key it finds is refused, it stops without revoking anything. |
 | `--force` | Overwrite resources with our ids that the installer did not create. `--check` reports these as blockers. |
 | `--verify` | Only run the post-install checks, read-only, against what is on the gateway now: the v1 and v2 proxies answer, the v2 guardrails block an injection and an off-topic request, the provider refuses direct calls, and the MCP, A2A and REST routes reach their backends. Use it after changing the gateway by hand in the console. The LLM probes use the transactions agent's keys from `out/state.json`; for a gateway you set up yourself, export `VERIFY_KEY_V1` and `VERIFY_KEY_V2` instead. |
 
@@ -128,7 +134,7 @@ Useful options:
 
 Each file's previous version is kept as `<file>.gateway.bak`.
 
-`--write-env` writes every service's LLM settings too, from `out/state.json`. If you have changed keys by hand since the last full install, run `--only api` without `--write-env` and set the REST API's values yourself, from `gateway-setup/out/<service>.env`.
+`--write-env` writes every service's LLM settings too, from `out/state.json`. Keys made by hand are safe: the installer adopts the working key each service already uses into `out/state.json` before writing (see `--rotate-keys`), so `--write-env` writes back the same key.
 
 The durable digest agent reads a TOML file, which neither the snippets nor `--write-env` cover. The installer prints the line to set in `durable-digest-agent/config.toml`: `transactionsApiUrl = "<gateway URL>/boa-transactions"`.
 
@@ -140,7 +146,7 @@ If the gateway uses a self-signed certificate, add `SSL_CERT_FILE=<its CA>` to t
 
 - **`AGENT_AUTH_MODE=apikey` (default).** Each proxy requires `X-API-Key`. The installer issues one key per service and per proxy and links each key to the service's application, so the gateway's analytics attribute traffic per agent. The transactions agent gets separate v1 and v2 keys.
 - **`AGENT_AUTH_MODE=oauth`.** The proxies carry `jwt-auth` against `JWT_KEY_MANAGER`, and every agent calls with a token (see [LLM calls with tokens](#llm-calls-with-tokens)).
-- **`AGENT_AUTH_MODE=mixed`.** For moving agents to tokens one at a time. A request with an `Authorization` header goes to `jwt-auth`, as in oauth mode. Any other request goes to `api-key-auth`, as in apikey mode, and the installer keeps issuing keys; a request with neither is refused. The split is on `Authorization`, not on `X-API-Key`: splitting on the key header let valid keys through `api-key-auth`, and then `jwt-auth` refused them, most likely because `api-key-auth` removes the key header after checking it. Each proxy gets `api-key-auth` in its policy chain with that condition, instead of its API-key security setting. Once every agent uses tokens, switch to `oauth`.
+- **`AGENT_AUTH_MODE=mixed`.** Keys and tokens together. Every request needs its `X-API-Key`, as in apikey mode, and the installer keeps issuing keys: the gateway knows an application only through the key it issued, so the key is what puts the agent's application name in the analytics. A request that also carries a token in `Authorization` goes through `jwt-auth` as well, as in oauth mode, which adds who the call is for. An agent still on keys alone keeps working; a token without a key is refused. Each proxy gets `api-key-auth` first in its policy chain, instead of its API-key security setting, then `jwt-auth` with the condition `'authorization' in request.Headers`. The condition is on `Authorization`, never on `X-API-Key`: a condition on the key header misfired, most likely because `api-key-auth` removes the key header after checking it. `jwt-auth` keeps the application `api-key-auth` set, and `moesif-claims-analytics` reads it from there. `oauth` mode has no keys, so its analytics have no application names.
 
 For MCP, A2A and the REST API, the gateway forwards the caller's own token by default (`MCP_AUTH=passthrough`, `A2A_AUTH=passthrough`, `API_AUTH=passthrough`), and `agencies-mcp-server`, `savings-goals-agent` and `transactions-api` validate it as they always do. Set `mcp-auth` or `jwt-auth` to have the gateway validate it as well. With passthrough, the gateway records each call (path, status, latency) but not who made it, because it never reads the token. With `A2A_AUTH=jwt-auth`, `JWT_AUDIENCES` (if set) must include `SAVINGS_AGENT_CLIENT_ID`: that's the audience of the Coordinator's token for the Savings Agent. The `JWT_KEY_MANAGER` it names must also be defined in the A2A gateway's own `config.toml`, which is a separate gateway.
 
@@ -158,7 +164,7 @@ The agent picks its token per call:
 - **No user yet** (home page, MCP-only work): its own agent token. The gateway's analytics show the agent as `user_id`, and `aut` is `AGENT`.
 - **After a user has consented to one of its tools:** it exchanges the user's on-behalf-of token (subject) with its own agent token (actor) for one with `audience=llm_gateway` (RFC 8693 token exchange; enable the grant on the agent's application). The new token has `aud` = `llm_gateway` only, so it can't be replayed at the agent's other APIs. It keeps the user's claims: `sub` is the user, `act.sub` names the agent, and user attributes such as `accountType` and `org_name` stay. The exchange only narrows: it can't add a scope the user's token lacks, and it expires with the user's token.
 
-Set `LLM_ANALYTICS_CLAIMS=act.sub,client_id` to have [moesif-claims-analytics](policies/moesif-claims-analytics/README.md) publish the agent with each LLM call. It needs the LLM gateway's `config.toml` section, and its events carry `metadata.source = moesif-claims-analytics` (in Moesif, `act.sub` is `metadata.claims.act_sub`). On the agents' side this is `GATEWAY_AUTH_MODE=identity`, which `--write-env` sets in oauth mode. In mixed mode it keeps writing API keys, and you move each agent by hand.
+Set `LLM_ANALYTICS_CLAIMS=act.sub,client_id` to have [moesif-claims-analytics](policies/moesif-claims-analytics/README.md) publish the agent with each LLM call. It needs the LLM gateway's `config.toml` section, and its events carry `metadata.source = moesif-claims-analytics` (in Moesif, `act.sub` is `metadata.claims.act_sub`). On the agents' side this is `GATEWAY_AUTH_MODE=identity`, which `--write-env` sets in oauth mode. In mixed mode it keeps writing API keys, and you move each agent by hand: with `identity` the agent sends its keys with its token, so its calls carry both its application and its caller. So far only the transactions agent's LangChain implementation supports `identity`; the other agents keep their API keys alone.
 
 ### Who called the REST API (`API_AUTH=jwt-auth`)
 
@@ -247,8 +253,8 @@ The gateway's built-in Moesif publisher sends a fixed set of metadata and drops 
 ## Remove
 
 ```bash
-python3 ./gateway-setup/teardown.py --dry-run     # what would go
-python3 ./gateway-setup/teardown.py               # undeploy and delete
+gateway-setup/venv/bin/python ./gateway-setup/teardown.py --dry-run     # what would go
+gateway-setup/venv/bin/python ./gateway-setup/teardown.py               # undeploy and delete
 ```
 
 Teardown only removes resources whose description carries the installer's marker, unless you pass `--force`. It never deletes a provider you reused, or the project.

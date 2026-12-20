@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Install Bank of Asgard's gateway resources onto an existing WSO2 AI Gateway.
 
-    python3 ./gateway-setup/provision.py --list-targets     projects and gateways, to fill gateway-setup/.env
-    python3 ./gateway-setup/provision.py --check            read-only pre-flight, exits non-zero on blockers
-    python3 ./gateway-setup/provision.py                    install / update (idempotent)
-    python3 ./gateway-setup/provision.py --only llm,mcp     just some parts: llm, mcp, a2a, api
-    python3 ./gateway-setup/provision.py --write-env        also merge the agents' settings into their .env
-    python3 ./gateway-setup/provision.py --rotate-keys      issue fresh API keys even if the stored ones work
-    python3 ./gateway-setup/provision.py --env-only --write-env   just (re)write the agents' .env, no gateway calls
+    gateway-setup/venv/bin/python ./gateway-setup/provision.py --list-targets     projects and gateways, to fill gateway-setup/.env
+    gateway-setup/venv/bin/python ./gateway-setup/provision.py --check            read-only pre-flight, exits non-zero on blockers
+    gateway-setup/venv/bin/python ./gateway-setup/provision.py                    install / update (idempotent)
+    gateway-setup/venv/bin/python ./gateway-setup/provision.py --only llm,mcp     just some parts: llm, mcp, a2a, api
+    gateway-setup/venv/bin/python ./gateway-setup/provision.py --write-env        also merge the agents' settings into their .env
+    gateway-setup/venv/bin/python ./gateway-setup/provision.py --rotate-keys      issue fresh API keys even if the stored ones work
+    gateway-setup/venv/bin/python ./gateway-setup/provision.py --env-only --write-env   just (re)write the agents' .env, no gateway calls
 
 Everything is read from gateway-setup/.env (or the environment). What gets
 created, and why each guardrail is configured the way it is: gateway-setup/README.md
@@ -48,9 +48,10 @@ PARTS = ("llm", "mcp", "a2a", "api")
 
 LLM_PROVIDER = setting("LLM_PROVIDER", "anthropic").lower()
 EXISTING_PROVIDER_ID = setting("EXISTING_LLM_PROVIDER_ID")
-# How agents authenticate to the LLM proxies: apikey | oauth (jwt-auth only) | mixed (a
-# request with an Authorization header goes to jwt-auth, any other to api-key-auth: for moving
-# agents to tokens one at a time).
+# How agents authenticate to the LLM proxies: apikey | oauth (jwt-auth only) | mixed (every
+# request needs its API key, which names the application; one that also carries a token in
+# Authorization goes through jwt-auth as well, so the analytics get both the application and
+# the caller's identity).
 AUTH_MODE = setting("AGENT_AUTH_MODE", "apikey").lower()
 JWT_KEY_MANAGER = setting("JWT_KEY_MANAGER")
 JWT_AUDIENCES = setting_list("JWT_AUDIENCES")
@@ -65,9 +66,9 @@ LLM_ANALYTICS_CLAIMS = setting_list("LLM_ANALYTICS_CLAIMS")
 LLM_TOKEN_MODES = ("oauth", "mixed")
 API_KEY_HEADER = "X-API-Key"
 # Policy conditions see header names lower-cased (see resources.json's x-boa-message conditions).
-# Mixed mode routes on Authorization, not on the key header. Routing on the key header failed on
-# AI Gateway 1.2.x (2026-12-16): valid keys passed api-key-auth, then jwt-auth refused them,
-# most likely because api-key-auth removes the key header after checking it.
+# Mixed mode conditions jwt-auth on Authorization, never on the key header: on AI Gateway 1.2.x
+# (2026-12-16) a condition on the key header misfired, most likely because api-key-auth removes
+# the key header after checking it.
 BEARER_PRESENT = "'authorization' in request.Headers"
 MCP_AUTH = setting("MCP_AUTH", "passthrough").lower()
 # off | jev — screen the agencies MCP server's tool results for prompt injection before the
@@ -324,9 +325,12 @@ def llm_auth_policies() -> list[dict]:
     """The LLM proxies' auth policies, first in the chain. apikey mode has none here: the
     proxy's security block turns on api-key-auth. With tokens, jwt-auth requires the agents'
     audience (and LLM_SCOPE, when set), and never forwards the token: its default copies it to
-    x-forwarded-authorization, which would reach the provider. In mixed mode each request
-    meets one of the two, chosen by the Authorization header; with neither, api-key-auth
-    refuses it."""
+    x-forwarded-authorization, which would reach the provider. In mixed mode api-key-auth
+    runs on every request: the AI Gateway knows an application only through the key it
+    issued, so the key is what names the caller's application in the analytics. jwt-auth
+    then runs on the requests that carry a token, and its claims (who the call is for) join
+    the application (moesif-claims-analytics reads the application from the key's layer of
+    the auth context). A token without a key is refused."""
     if AUTH_MODE not in LLM_TOKEN_MODES:
         return []
     jwt: dict[str, Any] = {"name": "jwt-auth", "version": "v1", "params": {
@@ -336,7 +340,7 @@ def llm_auth_policies() -> list[dict]:
     policies = [jwt]
     if AUTH_MODE == "mixed":
         jwt["executionCondition"] = BEARER_PRESENT
-        policies.insert(0, {"name": "api-key-auth", "version": "v1", "executionCondition": f"!({BEARER_PRESENT})",
+        policies.insert(0, {"name": "api-key-auth", "version": "v1",
                             "params": {"key": API_KEY_HEADER, "in": "header"}})
     if LLM_ANALYTICS_CLAIMS:
         policies.append({"name": CLAIMS_ANALYTICS_POLICY, "version": "v0",
@@ -781,7 +785,7 @@ def proxy_payload(version: str, provider_auth_value: str | None) -> dict:
     provider: dict[str, Any] = {"id": PROVIDER_ID}
     if provider_auth_value:
         provider["auth"] = {"type": "api-key", "header": PROVIDER_KEY_HEADER, "value": provider_auth_value}
-    api_key_on = AUTH_MODE == "apikey"  # mixed puts api-key-auth in the chain, with a condition
+    api_key_on = AUTH_MODE == "apikey"  # mixed puts api-key-auth in the chain instead, before jwt-auth
     return {
         "id": proxy["id"],
         "displayName": proxy["displayName"],
@@ -878,25 +882,77 @@ def _stored_key_works(url: str, context: str, key: str, timeout_s: int = 30) -> 
     return False
 
 
+# Where each consumer's running service reads its key, besides the env var in CONSUMERS: the
+# durable tax agent (Ballerina) has it in Config.toml, not in the Python tax-agent's .env.
+TOML_KEY_SOURCES = {"tax-agent": [("durable-tax-agent/Config.toml", "gatewayApiKey")]}
+
+
+def _toml_string(path: Path, name: str) -> str | None:
+    """A top-level string setting from a Config.toml, or None."""
+    import tomllib  # here, not at the top: platform_api's Python version check must run first
+
+    if not path.exists():
+        return None
+    try:
+        value = tomllib.loads(path.read_text()).get(name)
+    except tomllib.TOMLDecodeError as e:
+        print(f"  WARNING: {path.relative_to(pa.ROOT)} is not valid TOML ({e}) — its key is not considered")
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def keys_in_use(consumer: str, version: str) -> list[tuple[str, str]]:
+    """(where, key) for the keys the consumer's service is configured with today. A gateway
+    whose keys were made by hand (console) holds other keys than the last install's
+    state.json, and those are the ones the running agents depend on."""
+    c = CONSUMERS[consumer]
+    found: list[tuple[str, str]] = []
+    for rel, name in TOML_KEY_SOURCES.get(consumer, []):
+        if version == "v1" and (key := _toml_string(pa.ROOT / rel, name)):
+            found.append((rel, key))
+    env_path = pa.ROOT / consumer / ".env"
+    if env_path.exists() and (key := pa.read_env_file(env_path).get(c["keys"][version])):
+        found.append((f"{consumer}/.env", key))
+    return found
+
+
 def ensure_keys(state: dict, rotate: bool) -> None:
-    """One key per (proxy, consuming application). A key from a previous run is kept as
-    long as the gateway still accepts it, so re-running never breaks running agents."""
+    """One key per (proxy, consuming application). A key that works is never replaced, so
+    re-running never breaks running agents: first the key the consumer's service uses today
+    (its .env, or the durable tax agent's Config.toml — keys made by hand in the console
+    included), then the one in state.json. A key in use that the gateway accepts is adopted
+    into state.json. Only --rotate-keys issues new keys while one works."""
     url = primary_url("llm")
     keys = state.setdefault("keys", {})
     for consumer, c in CONSUMERS.items():
         for version in c["keys"]:
             proxy = PROXIES[version]
             stored = keys.get(proxy["id"], {}).get(c["app"])
-            if stored and not rotate:
-                if _stored_key_works(url, proxy["context"], stored["key"]):
-                    print(f"  {consumer}: existing {version} key still accepted — kept")
+            if not rotate:
+                candidates = keys_in_use(consumer, version)
+                if stored and all(key != stored["key"] for _, key in candidates):
+                    candidates.append(("out/state.json", stored["key"]))
+                kept = next(((src, key) for src, key in candidates
+                             if _stored_key_works(url, proxy["context"], key)), None)
+                if kept:
+                    src, key = kept
+                    if not stored or stored["key"] != key:
+                        keys.setdefault(proxy["id"], {})[c["app"]] = {"id": None, "key": key, "adoptedFrom": src}
+                        save_state(state)
+                        print(f"  {consumer}: the {version} key in {src} is accepted — kept, and recorded in "
+                              f"state.json (not issued by this installer: check in the console that it "
+                              f"belongs to the {c['app']} application, which is what names it in analytics)")
+                    else:
+                        print(f"  {consumer}: existing {version} key still accepted — kept")
                     continue
-                # Not revoked on a guess: the provider's own key check answers with the same
-                # 401 as the proxy's, so a broken provider lock looks like a dead agent key.
-                sys.exit(f"  {consumer}'s stored {version} key is refused on {url}{proxy['context']}. Either "
-                         f"the proxy is not sending a valid {PROVIDER_KEY_HEADER} to the provider (run --verify, "
-                         f"which checks the proxies' provider secrets), or the key was revoked: then re-run "
-                         f"with --rotate-keys. No key was revoked.")
+                if candidates:
+                    # Not revoked on a guess: the provider's own key check answers with the same
+                    # 401 as the proxy's, so a broken provider lock looks like a dead agent key.
+                    sys.exit(f"  {consumer}'s {version} keys ({', '.join(src for src, _ in candidates)}) are refused "
+                             f"on {url}{proxy['context']}. Either the proxy is not sending a valid "
+                             f"{PROVIDER_KEY_HEADER} to the provider (run --verify, which checks the proxies' "
+                             f"provider secrets), or the keys were revoked: then re-run with --rotate-keys. "
+                             f"No key was revoked.")
             key_id, key = _issue_key(proxy["id"], c["app"])
             keys.setdefault(proxy["id"], {})[c["app"]] = {"id": key_id, "key": key}
             save_state(state)  # the old key is revoked already: never lose the new one
@@ -1353,9 +1409,9 @@ def _verify_v2_models(state: dict, url: str) -> int:
 
 
 def _verify_token_required(url: str) -> int:
-    """With tokens, a request without any credential must stop at jwt-auth (in mixed mode
-    too: no X-API-Key sends it there). Probing with a token needs an agent's IdP sign-in, so
-    that is left to the agents themselves."""
+    """With tokens, a request without any credential must be refused (by jwt-auth in oauth
+    mode, by api-key-auth in mixed mode). Probing with a token needs an agent's IdP sign-in,
+    so that is left to the agents themselves."""
     warnings = 0
     for version, proxy in PROXIES.items():
         _, status, _ = llm_probe(url, proxy["context"])
@@ -1446,8 +1502,9 @@ def _llm_settings(consumer: dict, state: dict) -> dict[str, str]:
     values = {"GATEWAY_BASE_URL": llm["v1"]}
     if "v2" in consumer["keys"]:
         values["GATEWAY_BASE_URL_SECURED"] = llm["v2"]
-    # The agents' own setting: in mixed mode they keep their keys until each is moved to
-    # tokens by hand (GATEWAY_AUTH_MODE=identity); with oauth they all use tokens.
+    # The agents' own setting: in mixed mode they all get their keys, and each one moved to
+    # tokens by hand (GATEWAY_AUTH_MODE=identity) sends its key with its token; with oauth
+    # they all use tokens alone.
     values["GATEWAY_AUTH_MODE"] = "identity" if llm["authMode"] == "oauth" else "apikey"
     if llm["authMode"] in ("apikey", "mixed"):
         for version, var in consumer["keys"].items():
