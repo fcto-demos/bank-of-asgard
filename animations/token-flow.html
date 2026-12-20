@@ -17,7 +17,7 @@
   --page: #f6f0e1; --muted: #8a7a58;
   --stage: #120e08; --stage-2: #1d170e; --node: #241d12; --node-line: rgba(199,162,76,.45);
   --node-text: #faf5e9; --node-role: #b39a6a;
-  --obo: #f2c14e; --agent: #4fd1e8; --key: #b18cff; --call: #d9cfb8; --fail: #ff5a4f; --refresh: #6fe3a1;
+  --obo: #f2c14e; --exchanged: #ff8fb1; --agent: #4fd1e8; --key: #b18cff; --call: #d9cfb8; --fail: #ff5a4f; --refresh: #6fe3a1;
   --mono: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
 }
 *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
@@ -235,6 +235,9 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
     cache_hit: 'Token reused (cache hit)',
     obo_initiated: 'OBO exchange initiated',
     obo_exchanged: 'OBO token issued',
+    token_exchange_initiated: 'Token exchange requested (OBO token + agent token, audience llm_gateway)',
+    token_exchanged: 'Exchanged token issued (user + agent, for the LLM gateway)',
+    token_exchange_failed: 'Token exchange refused (falling back to the agent token)',
     agent_native_auth_initiated: 'Native auth initiated (PKCE challenge)',
     agent_native_auth_completed: 'Native auth completed (password authenticator)',
     agent_native_auth_failed: 'Agent authentication failed',
@@ -291,7 +294,7 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
   // (Not agent_native_auth_completed: that hands back an auth code, not a token.)
   var ISSUE_EVENTS = {
     fresh: true, obo_exchanged: true, gateway_token_fresh: true,
-    token_issued: true, refresh_token_issued: true, obo_refreshed: true, refresh_token_rotated: true
+    token_exchanged: true, token_issued: true, refresh_token_issued: true, obo_refreshed: true, refresh_token_rotated: true
   };
 
   // ---------------------------------------------------------------------------
@@ -299,6 +302,7 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
   // ---------------------------------------------------------------------------
   var KINDS = {
     OBO_TOKEN: { css: 'var(--obo)', chip: 'OBO', token: 'OBO TOKEN', legend: 'OBO token (user + agent)', short: 'OBO' },
+    EXCHANGED_TOKEN: { css: 'var(--exchanged)', chip: 'EXCHANGED', token: 'EXCHANGED TOKEN', legend: 'Exchanged token (user + agent, for the LLM gateway)', short: 'Exchanged' },
     AGENT_TOKEN: { css: 'var(--agent)', chip: 'AGENT', token: 'AGENT TOKEN', legend: 'Agent token', short: 'Agent' },
     API_KEY: { css: 'var(--key)', chip: 'KEY', token: 'API KEY', legend: 'Gateway API key', short: 'API key' },
     REFRESH_TOKEN: { css: 'var(--refresh)', chip: 'REFRESH', token: 'REFRESH TOKEN', legend: 'Refresh token (offline access)', short: 'Refresh' },
@@ -315,6 +319,8 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
     agent_native_auth_failed: 'AUTH FAILED',
     agent_token_fetch: 'CODE → TOKEN',
     obo_initiated: 'OBO EXCHANGE',
+    token_exchange_initiated: 'TOKEN EXCHANGE',
+    token_exchange_failed: 'EXCHANGE REFUSED',
     gateway_token_fetch: 'CLIENT CREDS',
     consent_initiated: 'CONSENT REQUEST',
     consent_granted: 'AUTH CODE',
