@@ -1,8 +1,8 @@
 # Agent usage dashboard (Moesif)
 
-`agent_dashboard.py` reads the events that the [moesif-claims-analytics](../policies/moesif-claims-analytics/README.md) gateway policy sends to Moesif, and builds a single HTML page from them. The page has two views:
+`agent_dashboard.py` reads the events that the [moesif-claims-analytics](../policies/moesif-claims-analytics/README.md) gateway policy sends to Moesif, plus the gateway's own events for guardrail blocks, and builds a single HTML page from them. The page has two views:
 
-- **All agents** (the overview): totals across agents and an Agents table, one row per agent with its calls, tokens by type, cache hit rate, cost and share of cost, end users and errors. Click an agent's name to open its page.
+- **All agents** (the overview): totals across agents and an Agents table, one row per agent with its calls, tokens by type, cache hit rate, cost and share of cost, end users, errors and guardrail blocks. Click an agent's name to open its page.
 - **One agent** (`#agent=<name>`): the same charts and tables for that agent alone, with "← All agents" to go back.
 
 For each agent you see:
@@ -12,6 +12,7 @@ For each agent you see:
 - tokens by type: uncached input, cache read, cache write, output, and the cache hit rate
 - who consumed what: one row per end user, with calls, tokens, cost and share of cost
 - models, the APIs called, errors, and latency (median and p95)
+- guardrail blocks: one row per guardrail, with whether it checked the request or the response, the reason it gave, the API, the agents and end users concerned, and when it last blocked
 
 Individual calls aren't listed: the page links to a Moesif events workspace instead (`--live-events-url`), which is always current and shows each call in full.
 
@@ -52,7 +53,7 @@ open gateway-setup/moesif-dashboard/out/agent-dashboard.html
 |---|---|---|
 | `--from`, `--to` | `-7d`, `now` | Window to read: relative (`-24h`, `-7d`, `-1M`) or an ISO date-time. |
 | `--app-id` | the key's app | Moesif application to read (`MOESIF_APP_ID`). Use it when the policy has its own Moesif application, as its README recommends. |
-| `--all-sources` | off | Keep every event. By default only events with `metadata.source = moesif-claims-analytics` are kept, so the built-in publisher's events for the same requests aren't counted twice. In a Moesif application only the policy writes to, either setting gives the same result. |
+| `--all-sources` | off | Keep every event. By default only events with `metadata.source = moesif-claims-analytics` are kept, plus the built-in publisher's events for guardrail blocks (which the policy never sees), so the built-in events for the same requests aren't counted twice. In a Moesif application only the policy writes to, either setting gives the same result. |
 | `--agents FILE` | `agents.local.json` | JSON object mapping agent identifiers to names. |
 | `--agent-field PATH` | `metadata.applicationName`, then `metadata.auth.credentialId` | Event field that names the agent on calls with no IS agent id (`act.sub`, or a `user_id` that is an agent). Repeat it to give fallbacks; the first non-empty one wins. `act.sub` reaches Moesif only if the policy's `claims` parameter lists it, as `metadata.claims.act_sub`: Moesif stores the dots in a metadata key as underscores. |
 | `--user-field PATH` | `user_id` | Event field that names the end user. |
@@ -67,12 +68,14 @@ open gateway-setup/moesif-dashboard/out/agent-dashboard.html
 
 ## How the figures are worked out
 
+- **Left out.** `validate.sh`'s probe calls (model `probe`) and model-list calls (`/v1/models`), as in the Moesif Agent Usage charts: they are setup checks, not agent work. A probe that a guardrail blocked still counts, because the gateway's block event names no model.
 - **Agent.** The IS agent id: `act.sub`, or else the `user_id` when it is a known agent's id (an agent calling with its own token). Without either, the first field from `--agent-field`, mapped to the agent id it appears with on token calls. The id is then named through `agents.local.json` and the agents' Moesif profiles. Events that carry none of these are grouped as `(unidentified)`.
 - **User.** The `user_id`, shown as the name in its Moesif profile when there is one (two users with the same name get the start of their id appended). A call whose `user_id` is `anonymous` or the agent itself has no end user.
 - **LLM call.** An event whose `apiType` contains "llm", or that reports a model or token usage. Every other event counts as a tool or API call.
 - **Tokens.** Read from `metadata.aiTokenUsage`, the built-in event's nesting, which the policy uses too. Cache read is `cacheReadTokens` and cache write is `cacheCreationTokens`. Uncached input is `inputTokensTotal` minus both, so it means the same for every vendor (see the policy README for why `promptTokens` doesn't). The cache hit rate is cache read divided by all input.
 - **Model and cost.** `metadata.aiMetadata.model`, and the sum of `metadata.aiMetadata.llmCost`. Events without a price add nothing.
 - **Errors.** Response status 400 or above.
+- **Guardrail blocks.** A guardrail that blocks a call ends it before the policy's response phase, so the policy never reports it. The script reads the gateway's own event for these instead (`metadata.isGuardrailHit`, no `metadata.source`): `guardrailName`, and from `metadata.error` the guardrail's `reason` and the `direction` (Request or Response). An LLM block answers HTTP 422 and also counts as an error. MCP tool-result screening answers HTTP 200 with an error result, so it counts as a block (on the response) but not as an error. Gateway builds before Dec 2026 send only the guardrail's name. The gateway's event carries no claims, so a block is assigned to its agent through `user_id` or the application name, like an API-key call; an MCP block names neither and shows as `(unidentified)`. Blocked calls stay out of the Models table, since they never reached a model. A block the policy did report, matched on `correlationId`, is not counted twice.
 
 ## The end user on LLM calls
 

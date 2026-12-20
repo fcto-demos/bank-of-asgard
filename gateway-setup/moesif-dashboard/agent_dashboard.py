@@ -2,9 +2,11 @@
 """Build the agent usage dashboard from the moesif-claims-analytics events in Moesif.
 
 Reads the events the gateway policy (gateway-setup/policies/moesif-claims-analytics)
-sends to Moesif, through Moesif's Management API, and writes one self-contained HTML
+sends to Moesif, plus the gateway's own events for guardrail blocks (which the policy
+never sees), through Moesif's Management API, and writes one self-contained HTML
 page with two views: an overview of every agent, and a page per agent (click its name)
-with its calls, LLM calls, tokens by type, cost, and who (which end user) consumed what.
+with its calls, LLM calls, tokens by type, cost, who (which end user) consumed what, and
+what the guardrails blocked.
 The page has no external dependencies, so it can be opened from disk or put on any
 static host.
 
@@ -105,6 +107,58 @@ def _epoch_ms(value: Any) -> int | None:
     return int(parsed.timestamp() * 1000)
 
 
+def guardrail_fields(md: dict[str, Any], status: int) -> dict[str, str]:
+    """Which guardrail stopped the call, why, and on which leg. From the gateway's own event:
+    a guardrail that blocks ends the request before our policy's response phase, so the
+    policy never sends one. Gateway builds before Dec 2026 send only the name."""
+    raw_err, raw_gr = md.get("error"), None
+    err: dict[str, Any] = raw_err if isinstance(raw_err, dict) else {}
+    raw_gr = err.get("guardrail")
+    gr: dict[str, Any] = raw_gr if isinstance(raw_gr, dict) else {}
+    direction = str(err.get("direction") or "")
+    if not direction and status < 400:
+        # Blocked yet successful: the response was replaced (MCP tool-result screening
+        # returns an error result with HTTP 200).
+        direction = "Response"
+    return {
+        "g": str(md.get("guardrailName") or gr.get("name") or err.get("policy") or "(unnamed)"),
+        "gr": str(gr.get("reason") or err.get("summary") or ""),
+        "gd": direction,
+    }
+
+
+def is_guardrail_block(event: dict) -> bool:
+    return dig(event, "metadata.isGuardrailHit") is True and not dig(event, "metadata.source")
+
+
+def keep_events(events: list[dict]) -> list[dict]:
+    """The policy's events, plus the gateway's own events for guardrail blocks, which the
+    policy never sees. A block whose correlation id the policy also reported is dropped, so
+    no call counts twice."""
+    ours = [e for e in events if dig(e, "metadata.source") == SOURCE]
+    reported = {dig(e, "metadata.correlationId") for e in ours} - {None, ""}
+    blocks = [e for e in events if is_guardrail_block(e)
+              and dig(e, "metadata.correlationId") not in reported]
+    return ours + blocks
+
+
+PROBE_MODEL = "probe"  # gateway-setup/validate.sh's checks: no real model, no real work
+
+
+def drop_probes(events: list[dict]) -> list[dict]:
+    """Leave out validate.sh's probe calls (model "probe") and model-list calls
+    (/v1/models), as the Moesif Agent Usage charts do: they are setup checks, not agent work.
+    A probe a guardrail blocked can't be told apart (the gateway's block event has no
+    model), so it stays."""
+    def probe(e: dict) -> bool:
+        return (dig(e, "metadata.aiMetadata.model") == PROBE_MODEL
+                or "/v1/models" in str(dig(e, "request.uri") or ""))
+    kept = [e for e in events if not probe(e)]
+    if len(kept) < len(events):
+        print(f"  left out {len(events) - len(kept)} probe and model-list calls", file=sys.stderr)
+    return kept
+
+
 class Normalizer:
     """Turns a Moesif event into the compact record the page aggregates."""
 
@@ -154,6 +208,22 @@ class Normalizer:
             user = self._user_label(user_raw)
 
         # The policy uses the built-in event's nesting: aiTokenUsage and aiMetadata.
+        record = self._usage(md)
+        record.update({
+            "t": t,
+            "a": agent,
+            "u": user,
+            "c": first_value(event, ["company_id"]) or "",
+            "api": str(md.get("apiName") or md.get("apiContext") or dig(event, "request.uri") or ""),
+            "st": int(_num(dig(event, "response.status")) or 0),
+            "d": _num(md.get("duration")),
+        })
+        if md.get("isGuardrailHit") is True:
+            record.update(guardrail_fields(md, record["st"]))
+        return record
+
+    @staticmethod
+    def _usage(md: dict[str, Any]) -> dict[str, Any]:
         tu = md.get("aiTokenUsage")
         tokens: dict[str, Any] = tu if isinstance(tu, dict) else {}
         ai_md = md.get("aiMetadata")
@@ -172,15 +242,8 @@ class Normalizer:
         cr, cw = cache_read or 0, cache_write or 0
 
         return {
-            "t": t,
-            "a": agent,
-            "u": user,
-            "c": first_value(event, ["company_id"]) or "",
             "k": 1 if is_llm else 0,
-            "api": str(md.get("apiName") or md.get("apiContext") or dig(event, "request.uri") or ""),
             "m": model,
-            "st": int(_num(dig(event, "response.status")) or 0),
-            "d": _num(md.get("duration")),
             "cost": _num(ai.get("llmCost")),
             "tk": 1 if has_tokens else 0,
             "iu": max((input_total or 0) - cr - cw, 0),
@@ -242,8 +305,11 @@ def fetch_profiles(client: MoesifSearch, user_ids: list[str]) -> dict[str, dict]
                   " The key needs read:users.", file=sys.stderr)
             return profiles
         for hit in hits:
-            meta = hit.get("metadata")
-            if hit.get("user_id") and isinstance(meta, dict):
+            # The Search API returns a profile's metadata as "body" (the name is also copied
+            # to the top level); "metadata" is what the Collector API was sent.
+            meta = next((m for m in (hit.get("body"), hit.get("metadata")) if isinstance(m, dict)), {})
+            meta = {**meta, "name": meta.get("name") or hit.get("name")}
+            if hit.get("user_id") and meta["name"]:
                 profiles[str(hit["user_id"])] = meta
     return profiles
 
@@ -298,8 +364,11 @@ def fetch_events(client: MoesifSearch, date_from: str, date_to: str, page_size: 
     """Pages through the window by time: each page starts at the last event's time
     (the API documents from/to and sort, not offsets), duplicates dropped by id."""
     body: dict[str, Any] = {"sort": [{"request.time": "asc"}], "size": page_size}
-    if not all_sources:
-        body["post_filter"] = {"bool": {"must": [{"match": {"metadata.source": SOURCE}}]}}
+    if not all_sources:  # the policy's events, and the gateway's own for guardrail blocks
+        body["post_filter"] = {"bool": {"minimum_should_match": 1, "should": [
+            {"match": {"metadata.source": SOURCE}},
+            {"term": {"metadata.isGuardrailHit": True}},
+        ]}}
     events: list[dict] = []
     seen: set[str] = set()
     cursor = date_from
@@ -327,11 +396,36 @@ def fetch_events(client: MoesifSearch, date_from: str, date_to: str, page_size: 
         print(f"  warning: stopped at --max-events {max_events}; the dashboard is partial.",
               file=sys.stderr)
     if not all_sources:  # the server filter is a text match; keep exact matches only
-        events = [e for e in events if dig(e, "metadata.source") == SOURCE]
+        events = keep_events(events)
     return events[:max_events]
 
 
 # ── Sample data (for a preview without Moesif) ──────────────────────────────
+
+
+SAMPLE_GUARDRAILS = [  # (name, policy, reason, direction)
+    ("SemanticPromptGuard", "semantic-prompt-guard",
+     "Violation of applied semantic prompt guard constraints detected.", "Request"),
+    ("regex-guardrail", "regex-guardrail", "Violation of regular expression detected.", "Request"),
+    ("AzureContentSafetyContentModeration", "azure-content-safety-content-moderation",
+     "Violation of Azure content safety content moderation detected.", "Response"),
+]
+
+
+def sample_block(rng: random.Random, md: dict[str, Any], mcp: bool) -> dict[str, Any]:
+    """A guardrail block as the gateway's own event reports it: no source, no tokens, no
+    claims, and for an MCP tool result an error result with HTTP 200."""
+    keep = ("apiName", "apiType", "applicationId", "applicationName", "duration", "auth")
+    out = {k: v for k, v in md.items() if k in keep}
+    if mcp:
+        out.update(isGuardrailHit=True, guardrailName="TypesafeJevMcpToolResultScreening",
+                   mcpAnalytics={"capability": "TOOL", "isError": True, "capabilityName": "get_agencies"})
+        return out
+    name, policy_name, reason, direction = rng.choice(SAMPLE_GUARDRAILS)
+    out.update(isGuardrailHit=True, guardrailName=name, errorCode=422, error={
+        "type": "guardrail", "policy": policy_name, "direction": direction, "errorCode": 422,
+        "guardrail": {"name": name, "reason": reason, "action": "GUARDRAIL_INTERVENED"}})
+    return out
 
 
 def sample_events(now: datetime, days: int = 7) -> tuple[list[dict], dict[str, str]]:
@@ -352,8 +446,9 @@ def sample_events(now: datetime, days: int = 7) -> tuple[list[dict], dict[str, s
         client_id = rng.choices(list(agents), weights=[weights[n] for n in agents.values()])[0]
         when = start + timedelta(seconds=rng.uniform(0, days * 86400))
         user = rng.choices(users, weights=[8, 6, 5, 3, 2, 2, 1, 1])[0]
-        status = rng.choices([200, 429, 500, 422], weights=[96, 2, 1, 1])[0]
-        if rng.random() < 0.7:  # an LLM call: the agent's application API key, no end user
+        status = rng.choices([200, 429, 500, 422], weights=[93, 2, 1, 4])[0]
+        llm, api = rng.random() < 0.7, ""
+        if llm:  # an LLM call: the agent's application API key, no end user
             model, p_in, p_out = models[0] if rng.random() < 0.75 else models[1]
             prompt = rng.randint(20, 900)
             cache_read = rng.choice([0, 0, 3800, 4200, 6100])
@@ -389,7 +484,13 @@ def sample_events(now: datetime, days: int = 7) -> tuple[list[dict], dict[str, s
                   "auth": {"authenticated": True, "type": "jwt", "credentialId": client_id},
                   "claims": {"act_sub": client_id}}
             user_id = user
-        md["source"] = SOURCE
+        mcp_block = not llm and api == "Agencies MCP" and rng.random() < 0.1
+        if (llm and status == 422) or mcp_block:
+            md = sample_block(rng, md, mcp_block)
+            status = 200 if mcp_block else 422
+        else:
+            status = 200 if status == 422 else status  # only guardrails answer 422
+            md["source"] = SOURCE
         events.append({
             "request": {"time": when.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3], "verb": "POST"},
             "response": {"status": status},
@@ -453,6 +554,21 @@ def render(records: list[dict], title: str, window: tuple[str, str], sample: boo
     out.write_text(page, encoding="utf-8")
 
 
+def attach_relative_times(argv: list[str]) -> list[str]:
+    """argparse reads "--from -7d" as two options, since -7d starts with a dash; join such a
+    value to its option ("--from=-7d") so the documented form works."""
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        if argv[i] in ("--from", "--to") and i + 1 < len(argv) and argv[i + 1].startswith("-"):
+            out.append(f"{argv[i]}={argv[i + 1]}")
+            i += 2
+        else:
+            out.append(argv[i])
+            i += 1
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--from", dest="date_from", default="-7d",
@@ -472,8 +588,8 @@ def main() -> int:
     ap.add_argument("--user-field", default="user_id",
                     help="event field naming the end user (default user_id)")
     ap.add_argument("--all-sources", action="store_true",
-                    help=f"keep every event, not only metadata.source={SOURCE} (use when the"
-                         " policy has its own Moesif application)")
+                    help=f"keep every event, not only metadata.source={SOURCE} and the gateway's"
+                         " guardrail blocks (use when the policy has its own Moesif application)")
     ap.add_argument("--pseudonymize-users", action="store_true",
                     help="replace user ids with per-run pseudonyms before they reach the page")
     ap.add_argument("--no-profiles", action="store_true",
@@ -489,7 +605,7 @@ def main() -> int:
     ap.add_argument("--events-file", type=Path,
                     help="read events from a JSON file (a list, or a search response) instead of Moesif")
     ap.add_argument("--sample", action="store_true", help="build from generated sample events")
-    args = ap.parse_args()
+    args = ap.parse_args(attach_relative_times(sys.argv[1:]))
 
     now = datetime.now(timezone.utc)
     client: MoesifSearch | None = None
@@ -504,7 +620,7 @@ def main() -> int:
         loaded = json.loads(args.events_file.read_text(encoding="utf-8"))
         raw = loaded if isinstance(loaded, list) else hits_of(loaded)
         if not args.all_sources:
-            raw = [e for e in raw if dig(e, "metadata.source") == SOURCE]
+            raw = keep_events(raw)
     else:
         token = os.environ.get("MOESIF_MANAGEMENT_TOKEN", "").strip()
         if not token:
@@ -524,6 +640,7 @@ def main() -> int:
             print(f"Cannot reach Moesif: {err.reason}", file=sys.stderr)
             return 1
 
+    raw = drop_probes(raw)
     fallback_fields = args.agent_fields or DEFAULT_AGENT_FIELDS
     act_ids = {a for a in (first_value(e, [ACT_FIELD]) for e in raw) if a}
     user_names: dict[str, str] = {}

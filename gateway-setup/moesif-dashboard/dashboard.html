@@ -82,6 +82,8 @@ th { color: var(--text-secondary); font-weight: 500; }
 th button { border: 0; background: none; padding: 0; color: inherit; font-weight: inherit; }
 th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.dim { color: var(--text-secondary); }
+td.long { white-space: normal; min-width: 170px; }
+td.long a.agent { white-space: nowrap; }
 .meter { display: inline-block; width: 64px; height: 8px; border-radius: 4px; background: var(--track); vertical-align: middle; margin-right: 6px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--series-1); border-radius: 4px; }
 a.btn { display: inline-block; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--ring);
@@ -175,8 +177,14 @@ a.agent:hover, a.agent:focus-visible { text-decoration-color: currentColor; }
     <div id="t-users"></div>
   </section>
 
+  <section class="card">
+    <h2>Guardrail blocks</h2>
+    <p class="sub" id="blocks-sub"></p>
+    <div id="t-blocks"></div>
+  </section>
+
   <section class="grid2">
-    <div class="card"><h2>Models</h2><p class="sub">LLM calls in the selection.</p><div id="t-models"></div></div>
+    <div class="card"><h2>Models</h2><p class="sub">LLM calls in the selection that reached a model.</p><div id="t-models"></div></div>
     <div class="card"><h2>APIs called</h2><p class="sub">Every gateway API the agent called: the LLM proxy and its tools.</p><div id="t-apis"></div></div>
   </section>
 
@@ -258,9 +266,10 @@ const isErr = (e) => e.st >= 400 || e.st === 0;
 
 function summarize(rows) {
   const s = { calls: rows.length, llm: 0, cost: 0, costed: 0, iu: 0, cr: 0, cw: 0, o: 0, errors: 0,
-              untokened: 0, users: new Set(), last: 0, durs: [] };
+              untokened: 0, blocks: 0, users: new Set(), last: 0, durs: [] };
   for (const e of rows) {
     if (e.k) s.llm++;
+    if (e.g) s.blocks++;
     // A successful LLM call whose event carries no usage (policy v0.2.0 on gzip clients):
     // its tokens are missing from every total, so the page says how many.
     if (e.k && !e.tk && !isErr(e)) s.untokened++;
@@ -432,7 +441,7 @@ function table(host, columns, rows, sortKey, empty) {
     for (const r of sorted) {
       const tr = el("tr");
       for (const c of columns) {
-        const td = el("td", { class: (c.num ? "num " : "") + (c.dim ? "dim" : "") });
+        const td = el("td", { class: (c.num ? "num " : "") + (c.dim ? "dim " : "") + (c.wrap ? "long" : "") });
         if (c.render) c.render(td, r); else td.textContent = c.fmt ? c.fmt(r[c.key], r) : r[c.key];
         tr.appendChild(td);
       }
@@ -452,7 +461,7 @@ const tokenColumns = [
 function rollup(name, rows, extra) {
   const s = summarize(rows);
   return Object.assign({ name, calls: s.calls, llm: s.llm, iu: s.iu, cr: s.cr, cw: s.cw, o: s.o, tokens: s.tokens,
-    hit: s.input ? s.cr / s.input : -1, cost: s.cost, errors: s.errors, users: s.users.size, last: s.last,
+    hit: s.input ? s.cr / s.input : -1, cost: s.cost, errors: s.errors, blocks: s.blocks, users: s.users.size, last: s.last,
     p95: percentile(s.durs, 0.95) }, extra || {});
 }
 
@@ -498,6 +507,7 @@ function renderAll() {
     ["Cache hit rate", fmtPct(s.input ? s.cr / s.input : null), "input read from cache"],
     ["End users", fmtInt(s.users.size), "served in the selection"],
     ["Errors", fmtInt(s.errors), s.calls ? fmtPct(s.errors / s.calls) + " of calls" : ""],
+    ["Guardrail blocks", fmtInt(s.blocks), s.calls ? fmtPct(s.blocks / s.calls) + " of calls" : ""],
     ["p95 latency", fmtMs(percentile(s.durs, 0.95)), "median " + fmtMs(percentile(s.durs, 0.5))],
   ];
   const tileHost = document.getElementById("tiles");
@@ -584,6 +594,7 @@ function renderAll() {
         const m = el("span", { class: "meter" }); const f = el("i"); f.style.width = (userCost ? (r.cost / userCost) * 100 : 0) + "%";
         m.appendChild(f); td.append(m, fmtPct(userCost ? r.cost / userCost : null)); } },
     { key: "errors", label: "Errors", num: true, fmt: fmtInt },
+    { key: "blocks", label: "Blocked", num: true, fmt: fmtInt },
     { key: "last", label: "Last seen", fmt: (v) => (v ? fmtTime(v) : "–"), dim: true },
   ];
   if (overview) userCols.splice(2, 0, { key: "agents", label: "Agents", dim: true });
@@ -591,7 +602,32 @@ function renderAll() {
   byUser.forEach((r) => (r.share = r.cost));
   table(document.getElementById("t-users"), userCols, byUser, "calls");
 
-  const byModel = [...groupBy(llmRows, (e) => e.m || "(not reported)")].map(([m, list]) => rollup(m, list));
+  // guardrail blocks: one row per guardrail, leg and reason
+  const blockRows = rows.filter((e) => e.g);
+  document.getElementById("blocks-sub").textContent =
+    `${scope}. Calls a gateway guardrail stopped: HTTP 422 for an LLM prompt or response, an error result ` +
+    `(HTTP 200) for a screened MCP tool result. They come from the gateway's own Moesif events, since a ` +
+    `blocked call never reaches the analytics policy; gateway builds before Dec 2026 report the guardrail but not the reason.`;
+  const byBlock = [...groupBy(blockRows, (e) => [e.g, e.gd, e.gr].join("\u0000"))].map(([, list]) => ({
+    name: list[0].g, dir: list[0].gd || "–", reason: list[0].gr || "–", blocks: list.length,
+    apis: [...new Set(list.map((e) => e.api))].sort().join(", "),
+    agents: [...new Set(list.map((e) => e.a))].sort(),
+    users: new Set(list.map((e) => e.u).filter((u) => u !== NO_USER)).size,
+    last: Math.max(...list.map((e) => e.t)) }));
+  const blockCols = [
+    { key: "name", label: "Guardrail" },
+    { key: "blocks", label: "Blocks", num: true, fmt: fmtInt },
+    { key: "users", label: "End users", num: true, fmt: fmtInt },
+    { key: "dir", label: "Checked" }, { key: "apis", label: "API", dim: true },
+    { key: "reason", label: "Reason", dim: true, wrap: true },
+    { key: "last", label: "Last blocked", fmt: (v) => (v ? fmtTime(v) : "–"), dim: true }];
+  if (overview) blockCols.splice(5, 0, { key: "agentsKey", label: "Agents", wrap: true, render: (td, r) =>
+    r.agents.forEach((a, i) => { if (i) td.append(", "); agentLink(td, a); }) });
+  byBlock.forEach((r) => (r.agentsKey = r.agents.join(", ")));
+  table(document.getElementById("t-blocks"), blockCols, byBlock, "blocks", "No guardrail blocks in this selection");
+
+  // A blocked LLM call never reached a model: it is in the Guardrail blocks table instead.
+  const byModel = [...groupBy(llmRows.filter((e) => !e.g), (e) => e.m || "(not reported)")].map(([m, list]) => rollup(m, list));
   table(document.getElementById("t-models"), [
     { key: "name", label: "Model" }, { key: "calls", label: "Calls", num: true, fmt: fmtInt },
     { key: "tokens", label: "Tokens", num: true, fmt: fmtCompact }, { key: "cost", label: "Cost", num: true, fmt: fmtUsd },
@@ -621,6 +657,7 @@ function renderAll() {
           m.appendChild(f); td.append(m, fmtPct(totalCost ? r.cost / totalCost : null)); } },
       { key: "users", label: "End users", num: true, fmt: fmtInt },
       { key: "errors", label: "Errors", num: true, fmt: fmtInt },
+      { key: "blocks", label: "Blocked", num: true, fmt: fmtInt },
       { key: "last", label: "Last call", fmt: (v) => (v ? fmtTime(v) : "–"), dim: true }],
       byAgent, "cost", "No agent calls in this selection");
   }
@@ -630,7 +667,7 @@ function renderAll() {
 function init() {
   const span = `${new Date(windowStart).toLocaleString()} to ${new Date(windowEnd).toLocaleString()}`;
   document.getElementById("subtitle").textContent =
-    `Moesif events from the gateway's moesif-claims-analytics policy · ${span} · ${fmtInt(EVENTS.length)} events`;
+    `Moesif events from the gateway's moesif-claims-analytics policy, and its guardrail blocks · ${span} · ${fmtInt(EVENTS.length)} events`;
   document.getElementById("sample-banner").hidden = !DATA.sample;
   if (DATA.liveEventsUrl) {  // https only, checked by the script
     document.getElementById("live-link").setAttribute("href", DATA.liveEventsUrl);
