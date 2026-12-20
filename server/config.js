@@ -37,6 +37,12 @@ export const TRANSACTIONS_ROLE_NAME = process.env.TRANSACTIONS_ROLE_NAME || "Rea
 // signup. Set it to an empty string to skip it, e.g. when the tax demo isn't set up.
 export const TAXPAYER_ROLE_NAME = process.env.TAXPAYER_ROLE_NAME ?? "taxpayer";
 export const TRANSACTIONS_API_URL = process.env.TRANSACTIONS_API_URL || "http://localhost:8010";
+// Moesif user profiles (moesif.js): the collector Application Id of the Moesif app the
+// gateways publish to. Unset: no profiles are sent.
+export const MOESIF_APPLICATION_ID = (process.env.MOESIF_APPLICATION_ID || "").trim();
+export const MOESIF_API_BASE = (process.env.MOESIF_API_BASE || "https://api.moesif.net").replace(/\/+$/, "");
+// "<agent id>=<name>,..." — the agents' own ids (the sub of their tokens) and display names.
+export const MOESIF_AGENT_PROFILES = process.env.MOESIF_AGENT_PROFILES || "";
 // Express "trust proxy" setting — set to 1 when running behind a single load balancer so
 // rate limiting sees the real client IP. Unset = don't trust X-Forwarded-For.
 const trustProxy = (process.env.TRUST_PROXY || "").trim();

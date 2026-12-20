@@ -3,9 +3,10 @@
 
 Reads the events the gateway policy (gateway-setup/policies/moesif-claims-analytics)
 sends to Moesif, through Moesif's Management API, and writes one self-contained HTML
-page: pick an agent, see its calls, LLM calls, tokens by type, cost, and who (which end
-user) consumed what. The page has no external dependencies, so it can be opened from
-disk or put on any static host.
+page with two views: an overview of every agent, and a page per agent (click its name)
+with its calls, LLM calls, tokens by type, cost, and who (which end user) consumed what.
+The page has no external dependencies, so it can be opened from disk or put on any
+static host.
 
     export MOESIF_MANAGEMENT_TOKEN=...          # Management API key, scope read:events
     python3 gateway-setup/moesif-dashboard/agent_dashboard.py --from -7d
@@ -40,7 +41,11 @@ SOURCE = "moesif-claims-analytics"
 DEFAULT_API_BASE = "https://api.moesif.com/v1"
 # Moesif stores a metadata key's dots as underscores: the policy's "act.sub" claim
 # arrives as metadata.claims.act_sub.
-DEFAULT_AGENT_FIELDS = ["metadata.applicationName", "metadata.claims.act_sub", "metadata.auth.credentialId"]
+ACT_FIELD = "metadata.claims.act_sub"
+# Agents are identified by their IS agent id (a Moesif user): act.sub when they act for a
+# user, the token's subject (user_id) when they call on their own. These fields are the
+# fallback for calls that carry neither, such as API-key calls.
+DEFAULT_AGENT_FIELDS = ["metadata.applicationName", "metadata.auth.credentialId"]
 NO_USER = "(no end user)"
 ANONYMOUS = "anonymous"  # user_id of a request that names no user (gateway and policy alike)
 UNKNOWN_AGENT = "(unidentified)"
@@ -104,16 +109,30 @@ class Normalizer:
     """Turns a Moesif event into the compact record the page aggregates."""
 
     def __init__(self, agent_fields: list[str], user_field: str, agent_names: dict[str, str],
-                 pseudonymize: bool):
+                 pseudonymize: bool, user_names: dict[str, str] | None = None,
+                 aliases: dict[str, str] | None = None):
         self.agent_fields = agent_fields
         self.user_field = user_field
         self.agent_names = agent_names
+        self.user_names = user_names or {}
+        self.aliases = aliases or {}  # application name or client id -> IS agent id
         self._key = secrets.token_bytes(32) if pseudonymize else None
 
+    def agent_id(self, event: dict, user_raw: str | None) -> str | None:
+        """The IS agent id first (see ACT_FIELD), then the fallback fields, mapped onto the
+        agent id they were seen with (learn_aliases) so one agent is one row."""
+        act = first_value(event, [ACT_FIELD])
+        if act:
+            return act
+        if user_raw and user_raw in self.agent_names:
+            return user_raw
+        raw = first_value(event, self.agent_fields)
+        return self.aliases.get(raw, raw) if raw else None
+
     def _user_label(self, raw: str) -> str:
-        if self._key is None:
-            return raw
-        return "user-" + hmac.new(self._key, raw.encode(), hashlib.sha256).hexdigest()[:8]
+        if self._key is not None:
+            return "user-" + hmac.new(self._key, raw.encode(), hashlib.sha256).hexdigest()[:8]
+        return self.user_names.get(raw, raw)
 
     def __call__(self, event: dict) -> dict | None:
         t = _epoch_ms(dig(event, "request.time"))
@@ -122,13 +141,12 @@ class Normalizer:
         meta = event.get("metadata")
         md: dict[str, Any] = meta if isinstance(meta, dict) else {}
 
-        agent_raw = first_value(event, self.agent_fields)
+        user_raw = first_value(event, [self.user_field])
+        agent_raw = self.agent_id(event, user_raw)
         agent = self.agent_names.get(agent_raw or "", agent_raw or UNKNOWN_AGENT)
 
-        # With a client-credentials token the token's subject is the agent's own client,
-        # not a person, and with an API key there is no user at all ("anonymous"): such a
-        # call has no end user.
-        user_raw = first_value(event, [self.user_field])
+        # With an agent's own token the token's subject is the agent, not a person, and with
+        # an API key there is no user at all ("anonymous"): such a call has no end user.
         credential = first_value(event, ["metadata.auth.credentialId"])
         if not user_raw or user_raw in (ANONYMOUS, agent_raw, credential):
             user = NO_USER
@@ -184,10 +202,10 @@ class MoesifSearch:
         self.api_base = api_base.rstrip("/")
         self.app_id = app_id
 
-    def _post(self, base: str, params: dict[str, str], body: dict) -> dict:
+    def _post(self, base: str, params: dict[str, str], body: dict, index: str = "events") -> dict:
         query = urllib.parse.urlencode(params)
         req = urllib.request.Request(  # noqa: S310 (https enforced in __init__)
-            f"{base}/search/~/search/events?{query}",
+            f"{base}/search/~/search/{index}?{query}",
             data=json.dumps(body).encode(),
             method="POST",
             headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
@@ -196,16 +214,68 @@ class MoesifSearch:
         with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 (https enforced in __init__)
             return json.load(resp)
 
-    def search(self, params: dict[str, str], body: dict) -> dict:
+    def search(self, params: dict[str, str], body: dict, index: str = "events") -> dict:
         if self.app_id:
             params = {**params, "app_id": self.app_id}
         try:
-            return self._post(self.api_base, params, body)
+            return self._post(self.api_base, params, body, index)
         except urllib.error.HTTPError as err:
             # The API reference shows the search path both with and without /v1.
             if err.code == 404 and self.api_base.endswith("/v1"):
-                return self._post(self.api_base[: -len("/v1")], params, body)
+                return self._post(self.api_base[: -len("/v1")], params, body, index)
             raise
+
+
+def fetch_profiles(client: MoesifSearch, user_ids: list[str]) -> dict[str, dict]:
+    """The Moesif user profiles of these user_ids (user_id -> metadata). server sends them:
+    customers at sign-in (name, country, team, account_type, user_type "customer"), agents
+    at startup (name, user_type "agent"). Without read:users, or with none sent yet, the
+    page shows ids instead of names."""
+    profiles: dict[str, dict] = {}
+    for i in range(0, len(user_ids), 500):
+        chunk = user_ids[i:i + 500]
+        body = {"query": {"terms": {"user_id": chunk}}, "size": len(chunk)}
+        try:
+            hits = hits_of(client.search({}, body, index="users"))
+        except urllib.error.HTTPError as err:
+            print(f"  note: could not read user profiles ({err.code}); the page shows user ids."
+                  " The key needs read:users.", file=sys.stderr)
+            return profiles
+        for hit in hits:
+            meta = hit.get("metadata")
+            if hit.get("user_id") and isinstance(meta, dict):
+                profiles[str(hit["user_id"])] = meta
+    return profiles
+
+
+def profile_names(profiles: dict[str, dict]) -> tuple[dict[str, str], dict[str, str]]:
+    """(agent id -> name, customer id -> label) from the profiles. Two customers with the
+    same name get their id's start appended, so they stay apart on the page."""
+    agents = {uid: str(m["name"]) for uid, m in profiles.items() if m.get("user_type") == "agent" and m.get("name")}
+    customers = {uid: str(m["name"]) for uid, m in profiles.items() if uid not in agents and m.get("name")}
+    counts: dict[str, int] = {}
+    for name in customers.values():
+        counts[name] = counts.get(name, 0) + 1
+    return agents, {uid: (f"{name} ({uid[:8]})" if counts[name] > 1 else name) for uid, name in customers.items()}
+
+
+def learn_aliases(events: list[dict], fallback_fields: list[str], user_field: str,
+                  agent_ids: set[str]) -> dict[str, str]:
+    """Fallback identifier (application name, client id) -> IS agent id, from the events
+    that carry both: a token call names the agent and, since the gateway maps the token's
+    client to its application, the application too. API-key calls, which name only the
+    application, then join the same agent. A value seen with two agents is left alone."""
+    seen: dict[str, set[str]] = {}
+    for event in events:
+        user = first_value(event, [user_field])
+        identity = first_value(event, [ACT_FIELD]) or (user if user in agent_ids else None)
+        if not identity:
+            continue
+        for field in fallback_fields:
+            value = first_value(event, [field])
+            if value and value != identity:
+                seen.setdefault(value, set()).add(identity)
+    return {value: next(iter(ids)) for value, ids in seen.items() if len(ids) == 1}
 
 
 def hits_of(response: dict) -> list[dict]:
@@ -307,6 +377,12 @@ def sample_events(now: datetime, days: int = 7) -> tuple[list[dict], dict[str, s
                 "auth": {"authenticated": True, "type": "apikey"},
             }
             user_id = "anonymous"
+            if agents[client_id] == "Transactions Agent" and rng.random() < 0.8:
+                # GATEWAY_AUTH_MODE=identity: the user's token exchanged for the LLM gateway
+                # (sub = user, act.sub = agent); the rest, before consent, its own token.
+                md["auth"] = {"authenticated": True, "type": "jwt", "credentialId": client_id}
+                md["claims"] = {"act_sub": client_id}
+                user_id = user
         else:  # a tool call on the user's behalf: OBO token, sub = user, act.sub = agent
             api, kind = rng.choice(tools)
             md = {"apiName": api, "apiType": kind, "duration": rng.randint(40, 900),
@@ -350,10 +426,19 @@ def resolve_time(value: str, now: datetime) -> str:
     return v
 
 
+def https_url(value: str) -> str:
+    """An https link or nothing: the value becomes a link on the page, so no javascript: or
+    file: URLs."""
+    if value and urllib.parse.urlsplit(value).scheme != "https":
+        raise argparse.ArgumentTypeError(f"not an https:// link: {value[:40]}")
+    return value
+
+
 def render(records: list[dict], title: str, window: tuple[str, str], sample: bool,
-           out: Path) -> None:
+           out: Path, live_events_url: str | None = None) -> None:
     payload = {
         "title": title,
+        "liveEventsUrl": live_events_url,
         "from": window[0],
         "to": window[1],
         "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -381,8 +466,9 @@ def main() -> int:
                     help=f"JSON object mapping agent identifiers to names (default {DEFAULT_AGENTS.name}"
                          " if present)")
     ap.add_argument("--agent-field", action="append", dest="agent_fields",
-                    help="event field naming the agent; repeat for fallbacks, first non-empty wins"
-                         f" (default {' then '.join(DEFAULT_AGENT_FIELDS)})")
+                    help="event field naming the agent when the call carries no IS agent id"
+                         " (act.sub, or a user_id that is an agent); repeat for fallbacks, first"
+                         f" non-empty wins (default {' then '.join(DEFAULT_AGENT_FIELDS)})")
     ap.add_argument("--user-field", default="user_id",
                     help="event field naming the end user (default user_id)")
     ap.add_argument("--all-sources", action="store_true",
@@ -390,8 +476,14 @@ def main() -> int:
                          " policy has its own Moesif application)")
     ap.add_argument("--pseudonymize-users", action="store_true",
                     help="replace user ids with per-run pseudonyms before they reach the page")
+    ap.add_argument("--no-profiles", action="store_true",
+                    help="don't read Moesif user profiles: show user and agent ids, not names")
     ap.add_argument("--page-size", type=int, default=1000)
     ap.add_argument("--max-events", type=int, default=100_000)
+    ap.add_argument("--live-events-url", type=https_url,  # argparse checks the env default too
+                    default=os.environ.get("MOESIF_LIVE_EVENTS_URL") or None,
+                    help="https link to a Moesif events workspace (copy it from the browser); the"
+                         " page links to it for individual calls. Env MOESIF_LIVE_EVENTS_URL")
     ap.add_argument("--title", default="Agent usage")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--events-file", type=Path,
@@ -400,6 +492,7 @@ def main() -> int:
     args = ap.parse_args()
 
     now = datetime.now(timezone.utc)
+    client: MoesifSearch | None = None
     agent_names = load_agent_names(args.agents)
     window = (resolve_time(args.date_from, now), resolve_time(args.date_to, now))
 
@@ -431,10 +524,20 @@ def main() -> int:
             print(f"Cannot reach Moesif: {err.reason}", file=sys.stderr)
             return 1
 
-    normalize = Normalizer(args.agent_fields or DEFAULT_AGENT_FIELDS, args.user_field,
-                           agent_names, args.pseudonymize_users)
+    fallback_fields = args.agent_fields or DEFAULT_AGENT_FIELDS
+    act_ids = {a for a in (first_value(e, [ACT_FIELD]) for e in raw) if a}
+    user_names: dict[str, str] = {}
+    if client is not None and not args.no_profiles:
+        # Agents are Moesif users too: read the profiles of the act.sub ids as well, so an
+        # agent that only ever acts for users still gets its name.
+        ids = {u for u in (first_value(e, [args.user_field]) for e in raw) if u and u != ANONYMOUS}
+        profile_agents, user_names = profile_names(fetch_profiles(client, sorted(ids | act_ids)))
+        agent_names = {**profile_agents, **agent_names}  # agents.local.json wins
+    aliases = learn_aliases(raw, fallback_fields, args.user_field, set(agent_names) | act_ids)
+    normalize = Normalizer(fallback_fields, args.user_field, agent_names,
+                           args.pseudonymize_users, user_names, aliases)
     records = [r for r in (normalize(e) for e in raw) if r is not None]
-    render(records, args.title, window, args.sample, args.out)
+    render(records, args.title, window, args.sample, args.out, args.live_events_url)
 
     agents = sorted({r["a"] for r in records})
     print(f"Wrote {args.out} ({len(records)} events, {len(agents)} agents: {', '.join(agents) or '-'})")

@@ -175,6 +175,27 @@ func TestSSEOverlongLineSkipped(t *testing.T) {
 	}
 }
 
+// The gateway can hand the policy an already-decompressed body while the
+// response header still says gzip; usage must be read either way.
+func TestDecodedTrustsBodyNotHeader(t *testing.T) {
+	p := &Policy{cfg: config{MaxBufferedBytes: 1 << 20}}
+	plain := `{"usage":{"input_tokens":2,"output_tokens":863,"cache_read_input_tokens":7704}}`
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, _ = zw.Write([]byte(plain))
+	_ = zw.Close()
+
+	for name, body := range map[string][]byte{"plain": []byte(plain), "gzip": gz.Bytes()} {
+		ex := &exchange{}
+		ex.body.Write(body)
+		var u usage
+		u.applyJSON(p.decoded(ex))
+		if !u.seen || u.PromptTokens != 2 || u.CompletionTokens != 863 || u.CacheReadTokens != 7704 {
+			t.Errorf("%s: usage = %+v", name, u)
+		}
+	}
+}
+
 func TestUsageShapes(t *testing.T) {
 	// in = inputTokensTotal: all input, cached included, whichever way the
 	// vendor counts cached tokens.

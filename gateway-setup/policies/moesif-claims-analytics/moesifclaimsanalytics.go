@@ -81,10 +81,9 @@ type exchange struct {
 	requestedModel string
 	streamed       bool
 
-	status          int
-	contentType     string
-	contentEncoding string
-	responseSize    int
+	status       int
+	contentType  string
+	responseSize int
 
 	sse      *sseScanner
 	body     bytes.Buffer
@@ -182,7 +181,6 @@ func (p *Policy) OnResponseHeaders(_ context.Context, respCtx *policy.ResponseHe
 	ex.respHeaders = time.Now()
 	ex.status = respCtx.ResponseStatus
 	ex.contentType = first(respCtx.ResponseHeaders, "content-type")
-	ex.contentEncoding = strings.ToLower(first(respCtx.ResponseHeaders, "content-encoding"))
 	if ex.mcp != nil && ex.mcp.sessionID == "" {
 		ex.mcp.sessionID = first(respCtx.ResponseHeaders, "mcp-session-id") // issued by initialize
 	}
@@ -261,9 +259,14 @@ func (p *Policy) finish(sc *policy.SharedContext, ex *exchange) {
 
 // decoded undoes gzip, the one encoding LLM APIs commonly apply, within the
 // same size cap; anything else is returned as is (and simply fails to parse).
+//
+// The body itself decides, not the content-encoding header: the gateway hands
+// policies a body it has already decompressed while the header still says
+// gzip (seen with clients sending Accept-Encoding: gzip, such as httpx), so
+// only a body starting with the gzip magic bytes is gunzipped.
 func (p *Policy) decoded(ex *exchange) []byte {
 	raw := ex.body.Bytes()
-	if ex.contentEncoding != "gzip" {
+	if !isGzip(raw) {
 		return raw
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(raw))
@@ -276,6 +279,11 @@ func (p *Policy) decoded(ex *exchange) []byte {
 		return nil
 	}
 	return out
+}
+
+// isGzip reports whether b starts with the gzip magic bytes (RFC 1952).
+func isGzip(b []byte) bool {
+	return len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b
 }
 
 // ─── Event ───────────────────────────────────────────────────────────────────

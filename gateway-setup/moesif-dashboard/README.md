@@ -1,14 +1,21 @@
 # Agent usage dashboard (Moesif)
 
-`agent_dashboard.py` reads the events that the [moesif-claims-analytics](../policies/moesif-claims-analytics/README.md) gateway policy sends to Moesif, and builds a single HTML page from them. On that page you pick an agent and see:
+`agent_dashboard.py` reads the events that the [moesif-claims-analytics](../policies/moesif-claims-analytics/README.md) gateway policy sends to Moesif, and builds a single HTML page from them. The page has two views:
+
+- **All agents** (the overview): totals across agents and an Agents table, one row per agent with its calls, tokens by type, cache hit rate, cost and share of cost, end users and errors. Click an agent's name to open its page.
+- **One agent** (`#agent=<name>`): the same charts and tables for that agent alone, with "← All agents" to go back.
+
+For each agent you see:
 
 - its calls through the gateway: LLM calls, plus the tool and API calls it makes (MCP, A2A, REST)
 - LLM cost (USD), from the gateway's `llm-cost` policy
 - tokens by type: uncached input, cache read, cache write, output, and the cache hit rate
 - who consumed what: one row per end user, with calls, tokens, cost and share of cost
-- models, the APIs called, errors, latency (median and p95), and the 50 most recent calls
+- models, the APIs called, errors, and latency (median and p95)
 
-The page also covers all agents together, with a per-agent summary. Filters for period (24 hours, 7 or 30 days, or the whole export) and traffic type are at the top, and the selection is kept in the URL, so a link can point at one agent. Each chart has a table view. The page follows the system's light or dark theme and has a toggle.
+Individual calls aren't listed: the page links to a Moesif events workspace instead (`--live-events-url`), which is always current and shows each call in full.
+
+Filters for period (24 hours, 7 or 30 days, or the whole export) and traffic type are at the top, and the Agent filter switches pages too. The page and the filters are kept in the URL, so Back returns to the previous page, and a link or bookmark can point at one agent. Each chart has a table view. The page follows the system's light or dark theme and has a toggle.
 
 The script uses only the Python standard library, so it runs anywhere with Python 3.10 or later. The page it writes is self-contained, with no scripts or fonts loaded from elsewhere. Open it from disk or put it on any static host.
 
@@ -23,13 +30,13 @@ open gateway-setup/moesif-dashboard/out/agent-dashboard.html
 
 ## Build it from Moesif
 
-1. In Moesif, create a Management API key with the `read:events` scope (bottom-left menu → API keys). Export it in your shell. The script reads it only from the environment, never from a file or the command line:
+1. In Moesif, create a Management API key with the `read:events` and `read:users` scopes (`read:users` gives names; without it the page shows ids) (bottom-left menu → API keys). Export it in your shell. The script reads it only from the environment, never from a file or the command line:
 
    ```bash
    read -rs MOESIF_MANAGEMENT_TOKEN && export MOESIF_MANAGEMENT_TOKEN
    ```
 
-2. Name your agents. Copy `agents.sample.json` to `agents.local.json` (gitignored) and map each agent's identifiers to one display name. On LLM calls made with an application's API key, the identifier is the gateway application name (`metadata.applicationName`, for example `Bank of Asgard - Transactions Agent`). On calls made with an on-behalf-of token, it is the agent's id in the `act.sub` claim (stored in Moesif as `metadata.claims.act_sub`). With a client-credentials token, it is the gateway client id (`GATEWAY_CLIENT_ID` in the agent's `.env`). Identifiers without a name show up as they are, so an agent whose identifiers aren't all mapped appears more than once.
+2. Name your agents, if needed. An agent is identified by its IS agent id, which is also its Moesif user id: the `act.sub` claim when it acts for a user (stored in Moesif as `metadata.claims.act_sub`), or the call's `user_id` when it calls with its own token (`GATEWAY_AUTH_MODE=identity`, before any user has consented). Agents with a Moesif profile (sent by `server`, see below) are named from it. Calls that carry no agent id, such as API-key calls, are identified by the gateway application name (`metadata.applicationName`, for example `Bank of Asgard - Tax Agent`) or client id. The script joins those to the agent they appear with on token calls, which carry both, so an agent that moved from an API key to tokens stays one row. For the rest, copy `agents.sample.json` to `agents.local.json` (gitignored) and map each identifier to a display name; the file wins over the profiles. Identifiers without a name show up as they are.
 
 3. Build:
 
@@ -47,9 +54,11 @@ open gateway-setup/moesif-dashboard/out/agent-dashboard.html
 | `--app-id` | the key's app | Moesif application to read (`MOESIF_APP_ID`). Use it when the policy has its own Moesif application, as its README recommends. |
 | `--all-sources` | off | Keep every event. By default only events with `metadata.source = moesif-claims-analytics` are kept, so the built-in publisher's events for the same requests aren't counted twice. In a Moesif application only the policy writes to, either setting gives the same result. |
 | `--agents FILE` | `agents.local.json` | JSON object mapping agent identifiers to names. |
-| `--agent-field PATH` | `metadata.applicationName`, then `metadata.claims.act_sub`, then `metadata.auth.credentialId` | Event field that names the agent. Repeat it to give fallbacks; the first non-empty one wins. `act_sub` is only there if the policy's `claims` parameter lists `act.sub`: Moesif stores the dots in a metadata key as underscores. |
+| `--agent-field PATH` | `metadata.applicationName`, then `metadata.auth.credentialId` | Event field that names the agent on calls with no IS agent id (`act.sub`, or a `user_id` that is an agent). Repeat it to give fallbacks; the first non-empty one wins. `act.sub` reaches Moesif only if the policy's `claims` parameter lists it, as `metadata.claims.act_sub`: Moesif stores the dots in a metadata key as underscores. |
 | `--user-field PATH` | `user_id` | Event field that names the end user. |
 | `--pseudonymize-users` | off | Replace user ids with pseudonyms before they reach the page. They are random for each run, so they don't match from one build to the next. |
+| `--no-profiles` | off | Don't read Moesif user profiles: show user and agent ids instead of names. |
+| `--live-events-url URL` | `MOESIF_LIVE_EVENTS_URL` | Link to a Moesif events workspace, for example one filtered on `metadata.source = moesif-claims-analytics` and `metadata.apiType = LlmProxy`. Copy it from the browser; it must be `https://`. Without it, the page has no link to individual calls. |
 | `--title` | `Agent usage` | Page title. |
 | `--out FILE` | `out/agent-dashboard.html` | Where to write the page. |
 | `--events-file FILE` | | Build from saved events instead (a JSON list, or a saved search response). |
@@ -58,7 +67,8 @@ open gateway-setup/moesif-dashboard/out/agent-dashboard.html
 
 ## How the figures are worked out
 
-- **Agent.** The first field from `--agent-field` that the event carries, mapped to a name through `agents.local.json`. Events that carry none of the fields are grouped as `(unidentified)`.
+- **Agent.** The IS agent id: `act.sub`, or else the `user_id` when it is a known agent's id (an agent calling with its own token). Without either, the first field from `--agent-field`, mapped to the agent id it appears with on token calls. The id is then named through `agents.local.json` and the agents' Moesif profiles. Events that carry none of these are grouped as `(unidentified)`.
+- **User.** The `user_id`, shown as the name in its Moesif profile when there is one (two users with the same name get the start of their id appended). A call whose `user_id` is `anonymous` or the agent itself has no end user.
 - **LLM call.** An event whose `apiType` contains "llm", or that reports a model or token usage. Every other event counts as a tool or API call.
 - **Tokens.** Read from `metadata.aiTokenUsage`, the built-in event's nesting, which the policy uses too. Cache read is `cacheReadTokens` and cache write is `cacheCreationTokens`. Uncached input is `inputTokensTotal` minus both, so it means the same for every vendor (see the policy README for why `promptTokens` doesn't). The cache hit rate is cache read divided by all input.
 - **Model and cost.** `metadata.aiMetadata.model`, and the sum of `metadata.aiMetadata.llmCost`. Events without a price add nothing.
@@ -66,19 +76,16 @@ open gateway-setup/moesif-dashboard/out/agent-dashboard.html
 
 ## The end user on LLM calls
 
-The agents call the LLM gateway with their own credential: their application's API key, or a client-credentials token. Neither names a person (`user_id` is `anonymous`, or the token's subject is the agent's client), so an LLM call carries no end user, and the dashboard groups those calls under `(no end user)`. Calls that an agent makes on a user's behalf with an on-behalf-of token, such as Transactions API calls, do carry the user (`sub`), and they appear under that user.
+With an API key, an LLM call names no person (`user_id` is `anonymous`), so the dashboard groups it under `(no end user)`. With `GATEWAY_AUTH_MODE=identity` (the transactions agent's LangChain implementation), the agent calls the LLM gateway with its own token until the user consents to a tool, and then with the user's on-behalf-of token exchanged for the gateway's audience. Those calls carry the user as `user_id` and the agent as `act.sub`, so LLM tokens and cost appear under the user. See the root README, "Caller identity on LLM calls".
 
-To split LLM tokens and cost by user, each LLM request has to say whose request it is. There are two ways:
+## Names (Moesif user profiles)
 
-- The agent calls the LLM gateway with the user's on-behalf-of token instead of its own.
-- The agent sends the user in a header, and the policy publishes that header.
-
-Neither is in place yet.
+Moesif events carry ids. `server` sends Moesif a profile per id when `MOESIF_APPLICATION_ID` is set in `server/.env`: each customer's at sign-in (`name`, `country`, `team`, `account_type`, `user_type: customer`), and the agents' at startup (`name`, `user_type: agent`, from `MOESIF_AGENT_PROFILES`). The script reads those profiles to put names on the page, and Moesif's own views can use them too (user metadata). A customer's profile appears after their next sign-in.
 
 ## Privacy
 
-A built page contains end-user identifiers (as `user_id`) and their usage. Share it like any other analytics export, or build it with `--pseudonymize-users`. The page holds only the fields listed above, never request or response bodies.
+A built page contains end-user names (from their Moesif profiles) or identifiers, and their usage. Share it like any other analytics export, or build it with `--pseudonymize-users`. The page holds only the fields listed above, never request or response bodies.
 
 ## Why a generated page, not a Moesif dashboard
 
-Moesif's Management API can create dashboards and charts. But a chart is stored as the Moesif UI's own encoded query (`url_query`), which isn't documented, and the API has no filter that applies to a whole dashboard. An agent picker would mean one copy of every chart per agent. The search API the script uses is documented and stable, so the page can do the grouping and filtering itself.
+Moesif's own dashboards stay the general view across agents. A page per agent doesn't fit them: the API has no filter that applies to a whole dashboard, so an agent picker would mean one copy of every chart per agent. Moesif's built-in drill-down, the user and company profile pages, is keyed on user and company ids, and agents are users here alongside the customers they serve. The search API the script uses is documented and stable, so the page can do the grouping and filtering itself.

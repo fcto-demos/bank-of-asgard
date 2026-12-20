@@ -26,6 +26,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 import { getAccessToken, getProvisioningToken, requireBearer } from "./middleware/auth.js";
+import { syncAgents, syncCustomer } from "./moesif.js";
 import { addUserToRole, assertBusinessAdmin, assignUserToOrgRole, BUSINESS_JOIN_ROLE, changeUserOrgRole, ForbiddenError, getBusinessRole, getOrganization, getOrganizationId, getRoleIdByName, listBusinesses, shareUserWithBusiness, waitForUserInOrganization } from "./controllers/business.js";
 import { agent, IDP_BASE_URL, IDP_BASE_URL_SCIM2, GEO_API_KEY, HOST, PORT, TRANSACTIONS_API_URL, TRUST_PROXY, USER_STORE_NAME, TRANSACTIONS_ROLE_NAME, TAXPAYER_ROLE_NAME, VITE_REACT_APP_CLIENT_BASE_URL } from "./config.js";
 
@@ -251,6 +252,9 @@ app.post("/complete-signup", requireBearer, async (req, res) => {
       httpsAgent: agent,
     });
     const user = me.data;
+    // Every sign-in refreshes the user's Moesif profile (name, country, team, account
+    // type), so the gateway analytics name them. Not awaited: it never delays sign-in.
+    void syncCustomer(user, logger);
     if ((user.roles || []).some((role) => role.display === TRANSACTIONS_ROLE_NAME)) {
       return res.json({ completed: false });
     }
@@ -542,6 +546,8 @@ app.get("/token-audit", (req, res) => {
   res.json(events);
 });
 
-app.listen(PORT, () =>
-  console.log(`🌐 Server running at: http://${HOST}:${PORT}`)
-);
+app.listen(PORT, () => {
+  console.log(`🌐 Server running at: http://${HOST}:${PORT}`);
+  // The agents' Moesif profiles, so their own calls read as e.g. "Transactions Agent".
+  void syncAgents(path.join(__dirname, "..", ".demo-logs", "actor-names.json"), logger);
+});

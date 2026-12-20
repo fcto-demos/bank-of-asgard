@@ -1,5 +1,5 @@
 name: moesif-claims-analytics
-version: v0.2.0
+version: v0.2.1
 displayName: Moesif Claims Analytics
 description: |
   Publishes one Moesif event per request, carrying the request/response facts the

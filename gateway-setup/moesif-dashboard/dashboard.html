@@ -84,8 +84,9 @@ th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.dim { color: var(--text-secondary); }
 .meter { display: inline-block; width: 64px; height: 8px; border-radius: 4px; background: var(--track); vertical-align: middle; margin-right: 6px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--series-1); border-radius: 4px; }
-.err { white-space: nowrap; }
-.err::before { content: "▲ "; color: var(--critical); font-size: 10px; }
+a.btn { display: inline-block; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--ring);
+  border-radius: 8px; padding: 6px 12px; text-decoration: none; font-weight: 600; }
+a.btn:hover, a.btn:focus-visible { background: var(--wash); }
 .empty { color: var(--text-secondary); padding: 24px 0; text-align: center; }
 .tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface-1); color: var(--text-primary);
   box-shadow: 0 0 0 1px var(--ring), 0 4px 16px rgba(0,0,0,.12); border-radius: 8px; padding: 8px 10px; font-size: 12px; min-width: 140px; }
@@ -95,6 +96,12 @@ td.dim { color: var(--text-secondary); }
 .tip b { font-variant-numeric: tabular-nums; }
 .tip .n { color: var(--text-secondary); }
 footer { color: var(--text-secondary); font-size: 12px; }
+.crumb { font-size: 13px; margin: 0 0 6px; }
+.crumb a { color: var(--text-secondary); text-decoration: none; }
+.crumb a:hover, .crumb a:focus-visible { color: var(--text-primary); text-decoration: underline; }
+a.agent { color: inherit; font-weight: 600; text-decoration: underline; text-decoration-color: var(--axis);
+  text-underline-offset: 3px; }
+a.agent:hover, a.agent:focus-visible { text-decoration-color: currentColor; }
 </style>
 </head>
 <body>
@@ -102,6 +109,7 @@ footer { color: var(--text-secondary); font-size: 12px; }
 <div class="wrap">
   <header>
     <div>
+      <nav class="crumb" id="crumb" aria-label="Breadcrumb" hidden><a href="#" id="crumb-home">← All agents</a></nav>
       <h1 id="title"></h1>
       <p class="sub" id="subtitle"></p>
     </div>
@@ -131,6 +139,11 @@ footer { color: var(--text-secondary); font-size: 12px; }
       <div class="sub" id="k-cost-note"></div>
     </div>
     <div class="tiles" id="tiles"></div>
+  </section>
+
+  <section class="card" id="agents-card">
+    <h2>Agents</h2><p class="sub">One row per agent. Click an agent to open its page.</p>
+    <div id="t-agents"></div>
   </section>
 
   <section class="grid2">
@@ -167,14 +180,10 @@ footer { color: var(--text-secondary); font-size: 12px; }
     <div class="card"><h2>APIs called</h2><p class="sub">Every gateway API the agent called: the LLM proxy and its tools.</p><div id="t-apis"></div></div>
   </section>
 
-  <section class="card" id="agents-card">
-    <h2>Agents</h2><p class="sub">Pick one in the Agent filter to see it alone.</p>
-    <div id="t-agents"></div>
-  </section>
-
-  <section class="card">
-    <h2>Latest calls</h2><p class="sub">The 50 most recent calls in the selection.</p>
-    <div id="t-recent"></div>
+  <section class="card" id="live-card" hidden>
+    <h2>Individual calls</h2>
+    <p class="sub">Each call, with its user, claims, model and status, is in Moesif's Live Events, which is always up to date.</p>
+    <p><a class="btn" id="live-link" target="_blank" rel="noopener noreferrer">Open Live Events in Moesif ↗</a></p>
   </section>
 
   <footer id="footer"></footer>
@@ -246,13 +255,15 @@ function selected() {
     (state.kind === "all" || (state.kind === "llm" ? e.k : !e.k)));
 }
 const isErr = (e) => e.st >= 400 || e.st === 0;
-const tokTotal = (e) => e.iu + e.cr + e.cw + e.o;
 
 function summarize(rows) {
   const s = { calls: rows.length, llm: 0, cost: 0, costed: 0, iu: 0, cr: 0, cw: 0, o: 0, errors: 0,
-              users: new Set(), last: 0, durs: [] };
+              untokened: 0, users: new Set(), last: 0, durs: [] };
   for (const e of rows) {
     if (e.k) s.llm++;
+    // A successful LLM call whose event carries no usage (policy v0.2.0 on gzip clients):
+    // its tokens are missing from every total, so the page says how many.
+    if (e.k && !e.tk && !isErr(e)) s.untokened++;
     if (e.cost != null) { s.cost += e.cost; s.costed++; }
     s.iu += e.iu; s.cr += e.cr; s.cw += e.cw; s.o += e.o;
     if (isErr(e)) s.errors++;
@@ -441,8 +452,22 @@ const tokenColumns = [
 function rollup(name, rows, extra) {
   const s = summarize(rows);
   return Object.assign({ name, calls: s.calls, llm: s.llm, iu: s.iu, cr: s.cr, cw: s.cw, o: s.o, tokens: s.tokens,
-    cost: s.cost, errors: s.errors, users: s.users.size, last: s.last,
+    hit: s.input ? s.cr / s.input : -1, cost: s.cost, errors: s.errors, users: s.users.size, last: s.last,
     p95: percentile(s.durs, 0.95) }, extra || {});
+}
+
+// ── pages: the overview (#) and one page per agent (#agent=<name>) ─────────
+// The address holds the page and the filters, so Back, reload and bookmarks work.
+function hashFor(agent) {
+  const h = new URLSearchParams();
+  if (agent && agent !== "__all") h.set("agent", agent);
+  if (state.range !== "all") h.set("range", state.range);
+  if (state.kind !== "all") h.set("kind", state.kind);
+  return "#" + h.toString();
+}
+function agentLink(td, name) {
+  if (name === "(unidentified)") { td.textContent = name; return; }
+  td.appendChild(el("a", { class: "agent", href: hashFor(name) }, name));
 }
 
 // ── render ──────────────────────────────────────────────────────────────────
@@ -452,7 +477,13 @@ function renderAll() {
   const rows = selected();
   const s = summarize(rows);
   const llmRows = rows.filter((e) => e.k);
-  const scope = state.agent === "__all" ? "All agents" : state.agent;
+  const overview = state.agent === "__all";
+  const scope = overview ? "All agents" : state.agent;
+
+  document.getElementById("title").textContent = overview ? DATA.title : state.agent;
+  document.getElementById("crumb").hidden = overview;
+  document.getElementById("crumb-home").setAttribute("href", hashFor("__all"));
+  document.title = overview ? DATA.title : `${state.agent} · ${DATA.title}`;
 
   document.querySelectorAll(".card").forEach((c) => (c.style.opacity = 1));
   document.getElementById("k-cost").textContent = fmtUsd(s.cost);
@@ -462,9 +493,10 @@ function renderAll() {
   const tiles = [
     ["Agent calls", fmtCompact(s.calls), "every gateway call"],
     ["LLM calls", fmtCompact(s.llm), s.calls ? fmtPct(s.llm / s.calls) + " of calls" : ""],
-    ["Total tokens", fmtCompact(s.tokens), fmtCompact(s.o) + " output"],
+    ["Total tokens", fmtCompact(s.tokens), fmtCompact(s.o) + " output" +
+      (s.untokened ? ` · ${fmtInt(s.untokened)} LLM call${s.untokened === 1 ? "" : "s"} without token figures` : "")],
     ["Cache hit rate", fmtPct(s.input ? s.cr / s.input : null), "input read from cache"],
-    ["End users", fmtInt(s.users.size), "seen on tool and API calls"],
+    ["End users", fmtInt(s.users.size), "served in the selection"],
     ["Errors", fmtInt(s.errors), s.calls ? fmtPct(s.errors / s.calls) + " of calls" : ""],
     ["p95 latency", fmtMs(percentile(s.durs, 0.95)), "median " + fmtMs(percentile(s.durs, 0.5))],
   ];
@@ -539,8 +571,8 @@ function renderAll() {
   }));
   const userCost = byUser.reduce((a, r) => a + r.cost, 0);
   document.getElementById("users-sub").textContent =
-    `${scope}, one row per end user (the Moesif user_id). Calls made with the agent's own client-credentials token, ` +
-    `such as its LLM calls, have no end user: they are grouped under "${NO_USER}".`;
+    `${scope}, one row per end user (the Moesif user_id). Calls an agent makes on its own, with its own token ` +
+    `or an API key, have no end user: they are grouped under "${NO_USER}".`;
   const userCols = [
     { key: "name", label: "User" },
     { key: "org", label: "Organisation", dim: true },
@@ -554,7 +586,7 @@ function renderAll() {
     { key: "errors", label: "Errors", num: true, fmt: fmtInt },
     { key: "last", label: "Last seen", fmt: (v) => (v ? fmtTime(v) : "–"), dim: true },
   ];
-  if (state.agent === "__all") userCols.splice(2, 0, { key: "agents", label: "Agents", dim: true });
+  if (overview) userCols.splice(2, 0, { key: "agents", label: "Agents", dim: true });
   if (!byUser.some((r) => r.org)) userCols.splice(1, 1);  // no company_id configured
   byUser.forEach((r) => (r.share = r.cost));
   table(document.getElementById("t-users"), userCols, byUser, "calls");
@@ -572,37 +604,38 @@ function renderAll() {
     { key: "p95", label: "p95 latency", num: true, fmt: fmtMs }], byApi, "calls");
 
   const agentsCard = document.getElementById("agents-card");
-  agentsCard.hidden = state.agent !== "__all";
-  if (!agentsCard.hidden) {
+  agentsCard.hidden = !overview;
+  if (overview) {
     const byAgent = [...groupBy(rows, (e) => e.a)].map(([a, list]) => rollup(a, list));
+    const totalCost = byAgent.reduce((a, r) => a + r.cost, 0);
+    byAgent.forEach((r) => (r.share = r.cost));
     table(document.getElementById("t-agents"), [
-      { key: "name", label: "Agent" }, { key: "calls", label: "Calls", num: true, fmt: fmtInt },
-      { key: "llm", label: "LLM calls", num: true, fmt: fmtInt }, { key: "tokens", label: "Tokens", num: true, fmt: fmtCompact },
-      { key: "cost", label: "Cost", num: true, fmt: fmtUsd }, { key: "users", label: "End users", num: true, fmt: fmtInt },
-      { key: "errors", label: "Errors", num: true, fmt: fmtInt }, { key: "last", label: "Last call", fmt: (v) => (v ? fmtTime(v) : "–"), dim: true }],
-      byAgent, "cost");
+      { key: "name", label: "Agent", render: (td, r) => agentLink(td, r.name) },
+      { key: "calls", label: "Calls", num: true, fmt: fmtInt },
+      { key: "llm", label: "LLM calls", num: true, fmt: fmtInt },
+      ...tokenColumns,
+      { key: "hit", label: "Cache hit", num: true, fmt: (v) => (v < 0 ? "–" : fmtPct(v)) },
+      { key: "cost", label: "Cost", num: true, fmt: fmtUsd },
+      { key: "share", label: "Share of cost", num: true, render: (td, r) => {
+          const m = el("span", { class: "meter" }); const f = el("i"); f.style.width = (totalCost ? (r.cost / totalCost) * 100 : 0) + "%";
+          m.appendChild(f); td.append(m, fmtPct(totalCost ? r.cost / totalCost : null)); } },
+      { key: "users", label: "End users", num: true, fmt: fmtInt },
+      { key: "errors", label: "Errors", num: true, fmt: fmtInt },
+      { key: "last", label: "Last call", fmt: (v) => (v ? fmtTime(v) : "–"), dim: true }],
+      byAgent, "cost", "No agent calls in this selection");
   }
-
-  const recent = rows.slice(-50).reverse().map((e) => ({ ...e, tokens: tokTotal(e) }));
-  const recentCols = [
-    { key: "t", label: "Time", fmt: fmtTime, dim: true },
-    { key: "u", label: "User" }, { key: "api", label: "API" }, { key: "m", label: "Model", dim: true },
-    { key: "tokens", label: "Tokens", num: true, fmt: (v, r) => (r.tk ? fmtCompact(v) : "–") },
-    { key: "cost", label: "Cost", num: true, fmt: fmtUsd },
-    { key: "st", label: "Status", num: true, render: (td, r) => { td.textContent = r.st || "–"; if (isErr(r)) td.classList.add("err"); } },
-    { key: "d", label: "Duration", num: true, fmt: fmtMs },
-  ];
-  if (state.agent === "__all") recentCols.splice(1, 0, { key: "a", label: "Agent" });
-  table(document.getElementById("t-recent"), recentCols, recent, "t");
 }
 
 // ── wiring ──────────────────────────────────────────────────────────────────
 function init() {
-  document.getElementById("title").textContent = DATA.title;
   const span = `${new Date(windowStart).toLocaleString()} to ${new Date(windowEnd).toLocaleString()}`;
   document.getElementById("subtitle").textContent =
     `Moesif events from the gateway's moesif-claims-analytics policy · ${span} · ${fmtInt(EVENTS.length)} events`;
   document.getElementById("sample-banner").hidden = !DATA.sample;
+  if (DATA.liveEventsUrl) {  // https only, checked by the script
+    document.getElementById("live-link").setAttribute("href", DATA.liveEventsUrl);
+    document.getElementById("live-card").hidden = false;
+  }
   document.getElementById("footer").textContent =
     `Generated ${new Date(DATA.generated).toLocaleString()} by gateway-setup/moesif-dashboard/agent_dashboard.py. ` +
     `Token figures come from the provider's usage block; cost from the gateway's llm-cost policy.`;
@@ -612,18 +645,38 @@ function init() {
   sel.appendChild(el("option", { value: "__all" }, `All agents (${agentCalls.length})`));
   for (const [name] of agentCalls) sel.appendChild(el("option", { value: name }, name));
 
-  const params = new URLSearchParams(location.hash.slice(1));
-  for (const [k, id] of [["agent", "f-agent"], ["range", "f-range"], ["kind", "f-kind"]]) {
-    const node = document.getElementById(id);
-    if (params.get(k) && [...node.options].some((o) => o.value === params.get(k))) node.value = params.get(k);
-    state[k] = node.value;
-    node.addEventListener("change", () => {
+  const controls = [["agent", "f-agent", "__all"], ["range", "f-range", "all"], ["kind", "f-kind", "all"]];
+  // Reads the page and filters from the address; an unknown value falls back to the default.
+  function fromHash() {
+    const params = new URLSearchParams(location.hash.slice(1));
+    for (const [k, id, dflt] of controls) {
+      const node = document.getElementById(id), v = params.get(k);
+      node.value = v && [...node.options].some((o) => o.value === v) ? v : dflt;
       state[k] = node.value;
-      const h = new URLSearchParams(state); location.replace("#" + h.toString());
-      document.querySelectorAll(".card").forEach((c) => (c.style.opacity = 0.5));
-      requestAnimationFrame(renderAll);
+    }
+  }
+  function show() {
+    document.querySelectorAll(".card").forEach((c) => (c.style.opacity = 0.5));
+    requestAnimationFrame(renderAll);
+  }
+  fromHash();
+  for (const [k, id] of controls) {
+    const node = document.getElementById(id);
+    // Both change the address, and hashchange renders: a new agent is a new page that Back
+    // returns from; a filter stays on the same page, with no history entry.
+    node.addEventListener("change", () => {
+      if (k === "agent") { location.hash = hashFor(node.value); return; }
+      state[k] = node.value;
+      location.replace(hashFor(state.agent));
     });
   }
+  // Agent links, the breadcrumb, the Agent filter and Back all land here.
+  window.addEventListener("hashchange", () => {
+    const before = state.agent;
+    fromHash();
+    if (state.agent !== before) window.scrollTo(0, 0);
+    show();
+  });
   document.getElementById("theme").addEventListener("click", () => {
     const root = document.documentElement;
     const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
