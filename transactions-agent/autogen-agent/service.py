@@ -67,10 +67,9 @@ agent_id = os.environ.get('TRANSACTIONS_AGENT_ID')
 agent_secret = os.environ.get('TRANSACTIONS_AGENT_SECRET')
 
 # Both the agent_id value and the service name show up as origin/destination across
-# different audit events (auth_manager.py uses the former, gateway.py the latter) — they
-# must resolve to the same canonical actor, not look like two unrelated entities.
-register_actor_name(agent_id, "Transactions Agent")
-register_actor_name("transactions-agent", "Transactions Agent")
+# different audit events (auth_manager.py uses the former, gateway.py the latter). The
+# service name is a label in identities.json; the agent_id, known only here, joins it.
+register_actor_name(agent_id, "transactions-agent")
 
 asgardeo_config = AsgardeoConfig(
     base_url=base_url,

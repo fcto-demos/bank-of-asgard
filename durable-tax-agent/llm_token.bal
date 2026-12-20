@@ -8,10 +8,10 @@ import ballerina/uuid;
 
 // How the model call is authenticated at the LLM gateway (`gatewayAuth`):
 // - "apikey": the `boa-tax-agent` application's API key (`gatewayApiKey`), in `x-api-key`.
-// - "identity": this agent's own access token, in `Authorization: Bearer`, from the identity
-//   provider that issues the agent's identity (`[llmOAuth2]`, client credentials). The gateway's
-//   jwt-auth checks it, and its analytics record the call as this agent's, on its own: a return
-//   is worked on with no citizen token.
+// - "identity": an access token of the tax agent's own app (`llmIdp*` settings, client
+//   credentials), in `Authorization: Bearer`. The gateway's jwt-auth checks it, and its analytics
+//   record the call under the app's client ID, with no user: a return is worked on with no
+//   citizen token.
 //
 // The model provider (ballerinax/ai.anthropic) refreshes a token only through its Workload
 // Identity Federation flow, which posts `{grant_type: jwt-bearer, assertion}` as JSON and expects
@@ -49,13 +49,13 @@ function startLlmTokenEndpoint() returns error? {
     if gatewayAuth != GATEWAY_AUTH_IDENTITY {
         return;
     }
-    LlmOAuth2Config idp = llmOAuth2;
-    map<string>? optionalParams = idp.audience.trim() == "" ? () : {audience: idp.audience};
+    map<string>? optionalParams = llmIdpAudience.trim() == "" ? () : {audience: llmIdpAudience.trim()};
+    string[] scopes = from string scope in re `\s+`.split(llmIdpScopes.trim()) where scope != "" select scope;
     oauth2:ClientCredentialsGrantConfig grant = {
-        tokenUrl: idp.tokenUrl,
-        clientId: idp.clientId,
-        clientSecret: idp.clientSecret,
-        scopes: idp.scopes,
+        tokenUrl: llmIdpTokenUrl,
+        clientId: llmIdpClientId,
+        clientSecret: llmIdpClientSecret,
+        scopes,
         optionalParams,
         clockSkew: IDP_CLOCK_SKEW_SECONDS
     };
@@ -65,8 +65,8 @@ function startLlmTokenEndpoint() returns error? {
     // it is stopped with the agent.
     check loopback.'start();
     runtime:registerListener(loopback);
-    log:printInfo("LLM gateway calls carry this agent's own token", tokenUrl = idp.tokenUrl,
-            clientId = idp.clientId);
+    log:printInfo("LLM gateway calls carry a token from the tax agent's app", tokenUrl = llmIdpTokenUrl,
+            clientId = llmIdpClientId);
 }
 
 # The token exchange response the model provider expects.

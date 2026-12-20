@@ -14,7 +14,6 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-import yaml
 
 logger = logging.getLogger(__name__)
 
@@ -28,19 +27,92 @@ _AUDIT_LOG_PATH = _REPO_ROOT / ".demo-logs" / "token-audit.jsonl"
 _AUDIT_LOG_MAX_BYTES = 20 * 1024 * 1024
 
 
-def _load_actor_names() -> dict[str, str]:
-    path = _REPO_ROOT / "audit_actor_names.yaml"
-    if path.exists():
+# identities.json (tracked) and identities.local.json (gitignored, deployment IDs) at the
+# repo root: one registry naming every component and listing every identifier it appears
+# with. Each identifier, and each component's key and name, maps to that name.
+_IDENTITY_FILES = ("identities.json", "identities.local.json")
+_IDENTIFIER_FIELDS = ("labels", "gatewayApps", "clientIds")
+_TEXT_FIELDS = ("name", "kind", "agentId")
+
+
+def _merge_component(into: dict[str, Any], extra: dict[str, Any]) -> None:
+    """The local file's fields are added to the tracked file's: lists joined, values replaced."""
+    for field, value in extra.items():
+        if isinstance(value, list):
+            known = into.setdefault(field, [])
+            known.extend(v for v in value if v not in known)
+        else:
+            into[field] = value
+
+
+def _valid_fields(fields: object, where: str) -> dict[str, Any]:
+    """The fields of one component that have the expected type: the identifier fields a list
+    of strings, name, kind and agentId a string. Anything else is reported and left out, so a
+    mistake in a hand-edited file costs a label, never the agent's start-up."""
+    if not isinstance(fields, dict):
+        logger.warning("%s is not an object — skipped", where)
+        return {}
+    valid: dict[str, Any] = {}
+    for field in (*_IDENTIFIER_FIELDS, *_TEXT_FIELDS):
+        value = fields.get(field)
+        if value is None:
+            continue
+        if field in _IDENTIFIER_FIELDS:
+            ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
+        else:
+            ok = isinstance(value, str)
+        if ok:
+            valid[field] = value
+        else:
+            kind = "a list of strings" if field in _IDENTIFIER_FIELDS else "a string"
+            logger.warning("%s: %s is not %s — skipped", where, field, kind)
+    return valid
+
+
+def _read_components(path: Path) -> dict[str, Any]:
+    """A registry file's "components" object; empty, with a warning, if the file can't be read
+    or isn't shaped like one."""
+    try:
         with open(path) as f:
-            return yaml.safe_load(f) or {}
-    logger.warning("audit_actor_names.yaml not found — actor labels will show raw values")
-    return {}
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        logger.warning("Failed to read %s: %s", path, exc)
+        return {}
+    loaded = data.get("components") if isinstance(data, dict) else None
+    if not isinstance(loaded, dict):
+        logger.warning('%s: "components" is not an object — file skipped', path)
+        return {}
+    return loaded
+
+
+def _load_actor_names() -> dict[str, str]:
+    components: dict[str, dict[str, Any]] = {}
+    for file_name in _IDENTITY_FILES:
+        path = _REPO_ROOT / file_name
+        if not path.exists():
+            continue
+        for key, fields in _read_components(path).items():
+            valid = _valid_fields(fields, f"{file_name}: {key}")
+            if valid:
+                _merge_component(components.setdefault(key, {}), valid)
+    if not components:
+        logger.warning("No usable components in identities.json — actor labels will show raw values")
+    names: dict[str, str] = {}
+    for key, fields in components.items():
+        name = fields.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        identifiers = [key, name, fields.get("agentId")]
+        for field in _IDENTIFIER_FIELDS:
+            identifiers.extend(fields.get(field) or [])
+        names.update({str(i): name for i in identifiers if i})
+    return names
 
 
 _ACTOR_NAMES = _load_actor_names()
 
 # Runtime-registered synonyms — e.g. an agent's own agent_id (a deployment-specific
-# secret, never written to the checked-in audit_actor_names.yaml) AND its service name
+# secret, kept out of the tracked identities.json) AND its service name
 # both need to resolve to the SAME canonical actor, or the same real entity fragments
 # into multiple unrelated-looking participants in the trail/diagram. Each service
 # registers its own synonyms at startup (see register_actor_name calls in service.py).
@@ -64,12 +136,13 @@ def _load_runtime_names_from_disk() -> dict[str, str]:
     return {}
 
 
-def register_actor_name(value: str | None, canonical_name: str) -> None:
-    """Register a synonym (e.g. an agent_id value, or a service's own name) that should
-    always resolve to the same canonical actor name in the audit trail — both in this
-    process's memory and in the shared file other processes can read."""
+def register_actor_name(value: str | None, component: str) -> None:
+    """Register an identifier known only at run time (e.g. this agent's IS agent ID) as
+    one more name of a component of identities.json (its key or any of its labels), both in
+    this process's memory and in the shared file other processes and the server read."""
     if not value:
         return
+    canonical_name = _ACTOR_NAMES.get(component, component)
     _RUNTIME_NAMES[value] = canonical_name
     try:
         _RUNTIME_NAMES_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -84,7 +157,7 @@ def register_actor_name(value: str | None, canonical_name: str) -> None:
 def friendly(label: str | None) -> str | None:
     """Map an internal identifier (resource label, agent_id, service name, ...) to its
     canonical human-readable actor name, falling back to the raw value if unknown.
-    Checks this process's own registrations and audit_actor_names.yaml first (no I/O);
+    Checks this process's own registrations and identities.json first (no I/O);
     only falls through to the shared file (registered by OTHER processes) if neither
     has it, so the common case stays fast."""
     if label is None:

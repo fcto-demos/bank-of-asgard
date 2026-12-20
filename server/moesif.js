@@ -27,8 +27,10 @@
 
 import axios from "axios";
 import fs from "fs";
+import path from "path";
 
-import { CLIENT_ID, MOESIF_AGENT_PROFILES, MOESIF_API_BASE, MOESIF_APPLICATION_ID, MOESIF_SERVER_NAME } from "./config.js";
+import { CLIENT_ID, MOESIF_API_BASE, MOESIF_APPLICATION_ID } from "./config.js";
+import { idsOf, loadIdentities } from "./identities.js";
 
 const CUSTOM_SCHEMA = "urn:scim:schemas:extension:custom:User";
 const WSO2_SCHEMA = "urn:scim:wso2:schema";
@@ -78,55 +80,63 @@ export async function syncCustomer(user, logger) {
   }
 }
 
+// The registry component of this server: it knows its own client ID (CLIENT_ID), so the
+// registry needs no entry for it.
+const SERVER_COMPONENT = "backend-server";
+const PROFILE_TYPES = { agent: "agent", app: "app" };
+
 /**
- * The agents' profiles: MOESIF_AGENT_PROFILES ("<agent id>=<name>,..."), plus, on a local
- * demo, the agent ids the agents registered in .demo-logs/actor-names.json (only the
- * UUID-shaped keys: the others are service names, not ids a gateway sees).
+ * The agents' and apps' profiles, from the identity registry (identities.json and
+ * identities.local.json at the repository root): one per IS agent ID and client ID, named as
+ * the registry names the component, with user_type "agent" or "app". This server adds its own
+ * client ID to its component. On a local demo, the agent IDs the Python agents registered at
+ * their start (.demo-logs/actor-names.json, UUID-shaped keys only) fill in what the registry
+ * does not list.
  */
-export function agentProfiles(actorNamesPath) {
-  const names = new Map();
+export function registryProfiles(rootDir, warn = () => {}) {
+  const profiles = new Map();
+  const components = loadIdentities(rootDir, warn);
+  for (const [key, component] of Object.entries(components)) {
+    const userType = PROFILE_TYPES[component.kind];
+    if (!userType || typeof component.name !== "string" || !component.name) {
+      continue;
+    }
+    const ids = idsOf(component);
+    if (key === SERVER_COMPONENT && CLIENT_ID) {
+      ids.push(CLIENT_ID);
+    }
+    for (const id of ids) {
+      profiles.set(id, { user_id: id, metadata: { name: component.name, user_type: userType } });
+    }
+  }
   try {
-    const registered = JSON.parse(fs.readFileSync(actorNamesPath, "utf8"));
+    const registered = JSON.parse(fs.readFileSync(path.join(rootDir, ".demo-logs", "actor-names.json"), "utf8"));
     for (const [id, name] of Object.entries(registered || {})) {
-      if (UUID.test(id) && typeof name === "string") {
-        names.set(id, name);
+      if (UUID.test(id) && typeof name === "string" && !profiles.has(id)) {
+        profiles.set(id, { user_id: id, metadata: { name, user_type: "agent" } });
       }
     }
   } catch {
     // No agent has run here yet, or not a local demo.
   }
-  for (const entry of MOESIF_AGENT_PROFILES.split(",")) {
-    const at = entry.indexOf("=");
-    if (at > 0) {
-      names.set(entry.slice(0, at).trim(), entry.slice(at + 1).trim());
-    }
+  return [...profiles.values()];
+}
+
+// Settings the registry replaced on 2026-12-20. Still set means someone expects them to work.
+const RETIRED_SETTINGS = ["MOESIF_AGENT_PROFILES", "MOESIF_SERVER_NAME"];
+
+/** Sends the agents' and apps' profiles, once at startup. Never throws. */
+export async function syncAgents(rootDir, logger) {
+  for (const name of RETIRED_SETTINGS.filter((n) => process.env[n])) {
+    logger.warn(`moesif: ${name} is no longer read; name agents and apps in identities.json / identities.local.json instead (see "Naming your agents and apps" in README.md)`);
   }
-  return [...names].map(([id, name]) => ({ user_id: id, metadata: { name, user_type: "agent" } }));
-}
-
-/**
- * This server's own profile: its client-credentials calls carry its client id as user_id.
- * user_type "app" tells the dashboards it is a client calling on its own, not an agent or a
- * person.
- */
-export function serverProfile() {
-  return CLIENT_ID && MOESIF_SERVER_NAME
-    ? [{ user_id: CLIENT_ID, metadata: { name: MOESIF_SERVER_NAME, user_type: "app" } }]
-    : [];
-}
-
-/** Sends the agents' profiles and this server's own, once at startup. Never throws. */
-export async function syncAgents(actorNamesPath, logger) {
   if (!moesifEnabled()) {
     logger.info("moesif: MOESIF_APPLICATION_ID not set, user profiles are not sent");
     return;
   }
-  const agents = agentProfiles(actorNamesPath);
-  if (agents.length === 0) {
-    logger.info("moesif: no agent ids known (MOESIF_AGENT_PROFILES), no agent profiles sent");
-  }
-  const profiles = [...agents, ...serverProfile()];
+  const profiles = registryProfiles(rootDir, (message) => logger.warn(`moesif: identity registry ${message}`));
   if (profiles.length === 0) {
+    logger.info("moesif: no agent or app IDs in identities.json / identities.local.json, no profiles sent");
     return;
   }
   try {

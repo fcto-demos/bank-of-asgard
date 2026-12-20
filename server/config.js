@@ -33,7 +33,7 @@ export const VITE_REACT_APP_CLIENT_BASE_URL =
   process.env.VITE_REACT_APP_CLIENT_BASE_URL;
 export const USER_STORE_NAME = process.env.USER_STORE_NAME || "PRIMARY";
 export const TRANSACTIONS_ROLE_NAME = process.env.TRANSACTIONS_ROLE_NAME || "Read_Transactions";
-// Role granting file_tax_return for the Tax Agent (BOA-Tax audience), also assigned on
+// Role granting file_tax_return for the Tax Agent (BOA-BackEnd-Tax audience), also assigned on
 // signup. Set it to an empty string to skip it, e.g. when the tax demo isn't set up.
 export const TAXPAYER_ROLE_NAME = process.env.TAXPAYER_ROLE_NAME ?? "taxpayer";
 export const TRANSACTIONS_API_URL = process.env.TRANSACTIONS_API_URL || "http://localhost:8010";
@@ -41,11 +41,8 @@ export const TRANSACTIONS_API_URL = process.env.TRANSACTIONS_API_URL || "http://
 // gateways publish to. Unset: no profiles are sent.
 export const MOESIF_APPLICATION_ID = (process.env.MOESIF_APPLICATION_ID || "").trim();
 export const MOESIF_API_BASE = (process.env.MOESIF_API_BASE || "https://api.moesif.net").replace(/\/+$/, "");
-// "<agent id>=<name>,..." — the agents' own ids (the sub of their tokens) and display names.
-export const MOESIF_AGENT_PROFILES = process.env.MOESIF_AGENT_PROFILES || "";
-// The name of this server's own profile (user_type "app"), keyed by its client id: its
-// client-credentials calls (e.g. to the transactions API) are recorded under that id.
-export const MOESIF_SERVER_NAME = (process.env.MOESIF_SERVER_NAME || "BOA Backend").trim();
+// Agent and app names for those profiles come from the identity registry
+// (identities.json and identities.local.json at the repository root), not from settings here.
 // Express "trust proxy" setting — set to 1 when running behind a single load balancer so
 // rate limiting sees the real client IP. Unset = don't trust X-Forwarded-For.
 const trustProxy = (process.env.TRUST_PROXY || "").trim();

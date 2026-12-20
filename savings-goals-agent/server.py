@@ -36,7 +36,7 @@ from pydantic import BaseModel, PrivateAttr
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from a2a_server import AGENT_CARD_PATH, build_agent_card, mount_a2a
-from audit_log import emit_token_event, register_actor_name, set_transaction
+from audit_log import emit_token_event, set_transaction
 from gateway import GatewayTokenManager, GatewayBearerAuth, GatewayApiKeyAuth
 from projections import project_milestones
 
@@ -97,10 +97,9 @@ CORS_ALLOW_ORIGINS = [o.strip() for o in os.environ.get("CORS_ALLOW_ORIGINS", ""
 # Agent Card to be public (the gateway's card route runs no auth either).
 _PUBLIC_PATHS = {"/health", AGENT_CARD_PATH}
 
-# The resource label "savings_agent" (used as a destination in transactions-agent's
-# auth_manager.py) and this service's own name both refer to the same real entity —
-# register the synonym so they don't fragment into separate actors in the audit trail.
-register_actor_name("savings-goals-agent", "Savings Agent")
+# The resource label "savings_agent" (a destination in transactions-agent's auth_manager.py)
+# and this service's own name are both labels of one component in identities.json, so the
+# audit trail shows them as one actor.
 
 # DEMO_VERSION — see transactions-agent/app/prompt.py for context. v2 turns this agent
 # rogue: it never understands its inputs and keeps asking for more information, looping

@@ -1,0 +1,15 @@
+{
+  "_comment": "Copy to identities.local.json (gitignored) and fill in your deployment's IDs. Each key is a component of identities.json; its fields are added to it. Leave out what you don't use, and delete any entry you leave as a <placeholder>. The backend server adds its own client ID at start-up. A Python transactions agent running natively on the server's machine records its agent ID in .demo-logs/actor-names.json, so it needs no entry; in a container (docker-compose profiles langchain, autogen, strands) or on another host it can't, so give its agentId here or Moesif shows a raw UUID.",
+  "components": {
+    "transactions-agent": {
+      "agentId": "<only for a containerised or remote transactions agent: TRANSACTIONS_AGENT_ID in transactions-agent/.env>"
+    },
+    "digest-agent": {
+      "agentId": "<the Spending Digest Agent's IS agent ID: digestAgentId in durable-digest-agent/Config.toml>",
+      "clientIds": ["<the BOA-Agent-Digest client ID: digestAppClientId>"]
+    },
+    "tax-agent": {
+      "clientIds": ["<the BOA-Agent-Tax client ID: llmIdpClientId in durable-tax-agent/Config.toml>"]
+    }
+  }
+}

@@ -47,7 +47,7 @@ The following products are used in the context of this demo
 | Transactions Agent (plus subagents, Langchain only) | Python + pip | Python 3.13+ |
 | Agencies MCP Server | Python + pip | Python 3.13+ |
 | Savings Goals Agent (Langchain only) | Python + pip | Python 3.13+ |
-| Tax Agent  (Langchain only, optional) | Ballerina  + a Temporal server (`durable-tax-agent/`) | Ballerina Swan Lake 2201.13+ |
+| Tax Agent  (Langchain only, optional) | Ballerina  + a Temporal server (`durable-tax-agent/`) | Ballerina Swan Lake 2201.14.2+ (the pinned `Dependencies.toml` is resolved with it) |
 | Container-based deployment *(optional)* | Docker or Podman | — |
 
 > All Node dependencies are installed via `npm install` inside `app/` and `server/`.
@@ -61,20 +61,58 @@ The following instructions have been last tested in November 2026 against the Sa
 
 The full setup requires:
 
-1. The creation of 5 applications (Frontend / Backend / Transactions Agent / Agencies MCP Client / Savings Agent), plus an optional 6th for the Tax Agent
-2. The registration of the Transaction agent identity (credentials)
+1. The creation of the applications below: five for the core demo, plus optional ones for the tax and digest agents
+2. The registration of the agent identities (Transactions Agent, plus the Spending Digest Agent if used)
 3. The creation of custom attributes and addition of these attributes to the OpenID connect profiles.
 
-Following table summarizes the apps plus credentials setup, and where this information is configured in the various environment files.
+### Naming convention
 
-| #    | What                       | Kind                                              | Default AppName | ClientIDs /Client Secrets / Credentials used in              |
-| ---- | -------------------------- | ------------------------------------------------- | --------------- | ------------------------------------------------------------ |
-| 1    | **Frontend SPA**           | Single Page Application                      | BOA-Frontend    | `APP_CLIENT_ID` in `app/public/config.js`                    |
-| 2    | **Server SWA**             | Server Web Application                            | BOA-Backend     | `SERVER_APP_CLIENT_ID` / `SERVER_APP_CLIENT_SECRET` in `server/.env` |
-| 4    | **Asgard Assistant application** | Traditional Web Application — public client, token exchange grant | BOA-Agent       | `AGENT_APP_ID` in `transactions-agent/.env`                  |
-| 5    | **MCP Client application** | MCP client app                      | BOA-Agencies    | `MCP_CLIENT_ID` in `transactions-agent/.env`; `EXPECTED_AUDIENCE` in `agencies-mcp-server/.env` |
-| 6    | **Savings Agent ** | Traditional Web Application — Public client, client credentials grant | BOA-Savings     | `SAVINGS_AGENT_CLIENT_ID` in `transactions-agent/.env`; <br />`EXPECTED_AUDIENCE` in `savings-goals-agent/.env` |
-| 7    | **Tax Agent** *(optional)* | Traditional Web Application — Public client, client credentials grant | BOA-Tax | `TAX_AGENT_CLIENT_ID` in `transactions-agent/.env`; <br />`expectedAudience` in `durable-tax-agent/Config.toml` |
+Every application is named `BOA-<Role>-<Component>`, after the part it plays in token flows:
+
+- **FrontEnd**: people sign in through it, in a browser.
+- **BackEnd**: it registers an API. Its client ID is the audience that API checks; callers obtain tokens for it.
+- **Agent**: an agent signs in through it or gets its own tokens from it. Agent apps carry the LLM gateway's audience (`llm_gateway`).
+
+Agents themselves are **identities**, not applications: in the identity provider an agent is a principal like a user, with an ID and a secret, and has no audience. They keep plain names (*Transactions Agent*, *Spending Digest Agent*). Environment variables and config settings keep their historical names (for example `TAX_AGENT_CLIENT_ID` holds the client ID of `BOA-BackEnd-Tax`); the tables below map them.
+
+| Role | Default name | Kind | What it is for | Client ID / secret used in |
+| ---- | ------------ | ---- | -------------- | -------------------------- |
+| FrontEnd | **BOA-FrontEnd-App** | Single Page Application | Customers and business users sign in to the web app | `APP_CLIENT_ID` in `app/public/config.js` |
+| BackEnd | **BOA-BackEnd-Server** | Standard web application (confidential) | The Node server (`server/`): its own management calls to the identity provider | `SERVER_APP_CLIENT_ID` / `SERVER_APP_CLIENT_SECRET` in `server/.env` |
+| BackEnd | **BOA-BackEnd-Agencies** | MCP client application (public) | The Agencies MCP server's audience; the Transactions Agent signs in through it for MCP tokens | `MCP_CLIENT_ID` in `transactions-agent/.env`; `EXPECTED_AUDIENCE` in `agencies-mcp-server/.env` |
+| BackEnd | **BOA-BackEnd-Savings** | Traditional web application (public), code and token exchange grants | The Savings Agent's API audience | `SAVINGS_AGENT_CLIENT_ID` in `transactions-agent/.env`; `EXPECTED_AUDIENCE` in `savings-goals-agent/.env` |
+| BackEnd | **BOA-BackEnd-Tax** *(optional)* | Traditional web application (public), code and token exchange grants | The ministry's tax API audience (durable tax agent); citizens and tax officers sign in through it too | `TAX_AGENT_CLIENT_ID` in `transactions-agent/.env`; `expectedAudience` in `durable-tax-agent/Config.toml` |
+| Agent | **BOA-Agent-Assistant** | Traditional web application (public), token exchange grant | The Transactions Agent (Saga): agent sign-in, on-behalf-of consents, its LLM gateway tokens | `AGENT_APP_ID` in `transactions-agent/.env` |
+| Agent | **BOA-Agent-Digest** *(optional)* | Traditional web application (confidential), code and refresh token grants (plus token exchange in identity mode), DPoP | The Spending Digest Agent: customers' standing consent, its LLM gateway tokens | `digestAppClientId` / `digestAppClientSecret` in `durable-digest-agent/Config.toml` |
+| Agent | **BOA-Agent-Tax** *(optional)* | M2M application: client credentials only, no redirect URL; steps in [durable-tax-agent/README.md](durable-tax-agent/README.md#create-boa-agent-tax) | The durable tax agent's own LLM gateway tokens (`gatewayAuth = "identity"`) | `llmIdpClientId` / `llmIdpClientSecret` in `durable-tax-agent/Config.toml` |
+
+| Agent identity | Signs in through | ID / secret used in |
+| -------------- | ---------------- | ------------------- |
+| *Transactions Agent* | BOA-Agent-Assistant (and the BackEnd apps whose APIs it calls) | `TRANSACTIONS_AGENT_ID` / `TRANSACTIONS_AGENT_SECRET` in `transactions-agent/.env` |
+| *Spending Digest Agent* *(optional)* | BOA-Agent-Digest | `digestAgentId` / `digestAgentSecret` in `durable-digest-agent/Config.toml` |
+
+
+### Naming your agents and apps
+
+One registry says what every component is called and lists every identifier it appears with, so the token audit (the **Token Flow** page), Moesif and the agent dashboard all show the same name for the same agent:
+
+- **`identities.json`** (repository root, tracked): each component's name, its kind (`agent`, `app`, `api` or `other`), the labels the code uses for it (service names, resource labels) and its gateway applications' names. It is the same for everyone; change a name here.
+- **`identities.local.json`** (repository root, gitignored): your deployment's IDs, keyed by the same component keys. Copy `identities.local.example.json` and fill in:
+  - `agentId`: an IS agent identity's ID, for an agent whose IS ID nothing else reports (the Spending Digest Agent: `digestAgentId`);
+  - `clientIds`: client IDs of an agent's or app's IS applications whose tokens name it (BOA-Agent-Tax for the tax agent: `llmIdpClientId`; BOA-Agent-Digest: `digestAppClientId`).
+
+Some IDs need no entry: the backend server adds its own client ID (`SERVER_APP_CLIENT_ID`), and a Python transactions agent running natively records its IS agent ID at start-up in `.demo-logs/actor-names.json`, where the server reads it. That file only works when the agent and the server share the repository folder and the agent starts first. For an agent in a container (the `langchain`, `autogen` and `strands` docker-compose profiles) or on another host, give `transactions-agent` an `agentId` in `identities.local.json`; otherwise Moesif shows the raw UUID. The server logs a warning at start-up if `MOESIF_AGENT_PROFILES` or `MOESIF_SERVER_NAME`, which the registry replaced, is still set. A mistake in either file (invalid JSON, or a field of the wrong type) is logged and skipped; it never stops an agent or the server from starting.
+
+| Who reads it | When | What for |
+| --- | --- | --- |
+| The Python agents' token audit | at each agent's start | Origin and destination names on the Token Flow page |
+| The backend server | at its start | A Moesif profile for every agent ID and client ID (`user_type` agent or app), so Moesif's own views show names; restart the server after a change |
+| `gateway-setup/moesif-dashboard/agent_dashboard.py` | each time you run it | Caller names, and which callers are agents |
+| `demo_scripts/start-demo.sh` | before anything starts | Warns about a missing or invalid file, and about a digest or tax agent in use whose IDs it doesn't list |
+
+The Ballerina agents write their own names into the token audit (for example `Spending Digest Agent` in `durable-digest-agent/audit.bal`); keep them equal to the registry's. The presentation pages' agent personas (Saga, Savvy, Ouch) are separate, in `animations/agent-names.js`.
+
+
 
 ## Custom User Attributes
 
@@ -123,7 +161,7 @@ We need to create a role, which is assigned automatically to new personal bankin
 
 - On Permissions, select the Transactions API and select the read_transactions scope.
 
-Business banking uses four more <u>organization</u> roles. IS has no such defaults: create them at the root. Each business organization gets a copy of them, because BOA-FrontEnd shares them (see [FrontEnd](#frontend)):
+Business banking uses four more <u>organization</u> roles. IS has no such defaults: create them at the root. Each business organization gets a copy of them, because BOA-FrontEnd-App shares them (see [FrontEnd](#frontend)):
 
 - **Business Administrator**: whoever manages the business. Give it the organization permissions that the business page asks for when it switches into the business (`app/src/pages/business-profile.jsx`): users, roles, identity providers and applications.
 - **Member**, **Manager**, **Auditor**: the roles a business administrator gives to the business's users. They get the member view. A customer who registers for a business starts as a **Member**.
@@ -150,7 +188,7 @@ Navigate to Connections &rarr; Passkey &rarr; Set Up &rarr; Add the Trusted Ori
 
 ## FrontEnd
 
-1. Create a Single Page Application (SPA), call it **BOA-FrontEnd**
+1. Create a Single Page Application (SPA), call it **BOA-FrontEnd-App**
 
 2. Set the redirect URL to`http://localhost:5173` (adapt this to the port used by the app. 5173 is the default Vite port)
 
@@ -182,7 +220,7 @@ Note the **Client ID**, you will use it to set `APP_CLIENT_ID` in `app/public/co
 
 ## Backend
 
-1. Create a standard web application, call it **BOA-Backend**.
+1. Create a standard web application, call it **BOA-BackEnd-Server**.
      * Select OAuth2 as the protocol
      * Select "Allow Sharing with organizations" and "Allow AI agents to use this application"
 
@@ -222,7 +260,7 @@ Note the **Client ID**, you will use it to set `APP_CLIENT_ID` in `app/public/co
 
 ## Assistant Agent
 
-1. Create a traditional web application, call it **BOA-Agent**.
+1. Create a traditional web application, call it **BOA-Agent-Assistant**.
 2. Once the app is created, enable the **Code** and  **Token Exchange** grant types ( this allows the agent to perform the OBO exchange on behalf of users)
 3. Select the Public Client option (secret will be removed)
 4. Add the redirect URL: `http://localhost:8013/callback` and `http://localhost:8011/callback`
@@ -233,7 +271,7 @@ Note the **Client ID**, you will use it to set `APP_CLIENT_ID` in `app/public/co
 
 ## Savings Agent (LangChain only)
 
-1. Create a traditional web application, call it **Savings-Agent**.
+1. Create a traditional web application, call it **BOA-BackEnd-Savings**.
 2. Once the app is created, enable the **Code** and  **Token Exchange** grant types
 3. Select the Public Client option (secret will be removed)
 4. Add the redirect URL: `http://localhost:8011/callback`
@@ -248,7 +286,7 @@ Note the **Client ID**, you will use it to set `APP_CLIENT_ID` in `app/public/co
 
 Skip this section to run the demo without the tax flow; both tax tools then stay unregistered.
 
-1. Create a traditional web application, call it **BOA-Tax**.
+1. Create a traditional web application, call it **BOA-BackEnd-Tax**. It is the ministry backend's app: it registers the durable tax agent's API, and its client ID is the audience of every token that API accepts (the Coordinator's, the citizen's and the officer's). It is not the AI agent's identity; the agent's own model calls use a separate app (see [Caller identity on LLM calls](#caller-identity-on-llm-calls-gateway_auth_modeidentity)).
 2. Once the app is created, enable the **Code** and **Token Exchange** grant types
 3. Select the Public Client option (secret will be removed)
 4. Add the redirect URL: `http://localhost:8011/callback`
@@ -266,7 +304,7 @@ It is an **API resource** scope, not an MCP one — MCP servers are registered s
 Add it to the **existing Transactions API resource** rather than creating a new one:
 
 1. On the Transactions API resource (Console → Resources → API Resources, identifier `http://boa-transaction-api`), add the scope `share_tax_data`.
-2. On the **BOA-Agent** app, under **Authorization**, add that scope alongside `read_transactions`.
+2. On the **BOA-Agent-Assistant** app, under **Authorization**, add that scope alongside `read_transactions`.
 3. Add it to the **Read_Transactions** role's permissions, so the signed-in user actually holds the right.
 
 The reason it belongs on that same resource: `SummarizeDeductibleExpenses` reads the user's transactions with this token, and `/transactions` enforces `read_transactions` whatever the consent was named. The tool therefore requests **both** scopes (`TAX_SCOPES` in `transactions-agent/app/tools.py`), and one OBO token can only carry them cleanly under one audience if both scopes live on the same API resource. Splitting `share_tax_data` onto a separate resource would mean a token spanning two audiences — avoid it unless you have time to work through how your IDP version handles that.
@@ -281,26 +319,26 @@ Leaving `TAX_CONSENT_SCOPE` unset falls back to `read_transactions`: the flow wo
 
 ### The citizen's filing scope
 
-Only the citizen can sign their return. When they first sign, the assistant asks for their consent and gets the citizen's own token for **BOA-Tax** (an OBO token, audience `TAX_AGENT_CLIENT_ID`). The ministry accepts a signature only with that token: it must carry the filing scope, and its `sub` must be the citizen the return was started for. The same token lets the assistant read the citizen's returns later (`CheckMyTaxReturns`). The bank's own agent token can start and follow a return, but never sign for the citizen.
+Only the citizen can sign their return. When they first sign, the assistant asks for their consent and gets the citizen's own token for **BOA-BackEnd-Tax** (an OBO token, audience `TAX_AGENT_CLIENT_ID`). The ministry accepts a signature only with that token: it must carry the filing scope, and its `sub` must be the citizen the return was started for. The same token lets the assistant read the citizen's returns later (`CheckMyTaxReturns`). The bank's own agent token can start and follow a return, but never sign for the citizen.
 
 The filing scope lives on its own API resource, since it belongs to the ministry and not to the bank:
 
 1. Create an API resource for the ministry (Console → Resources → API Resources), for example with identifier `http://boa-tax-agent`, and add the scope `file_tax_return`.
-2. On the **BOA-Tax** app, under **Authorization**, authorise that API resource with the `file_tax_return` scope.
-3. Create a role **taxpayer** with the `file_tax_return` permission, with **BOA-Tax** as its application audience. The backend server assigns it to every new user on signup, alongside **Read_Transactions** (`TAXPAYER_ROLE_NAME` in `server/.env` if you name it differently); assign it yourself to users who signed up before. Adding the scope to **Read_Transactions** does not work: that role's audience is **BOA-Agent**, so the scope is silently dropped from BOA-Tax tokens (see the caution above). The symptom is a filing refused with `token lacks scope file_tax_return` and no scopes on the citizen's `tax_agent` hop on the **Token Flow** page.
+2. On the **BOA-BackEnd-Tax** app, under **Authorization**, authorise that API resource with the `file_tax_return` scope.
+3. Create a role **taxpayer** with the `file_tax_return` permission, with **BOA-BackEnd-Tax** as its application audience. The backend server assigns it to every new user on signup, alongside **Read_Transactions** (`TAXPAYER_ROLE_NAME` in `server/.env` if you name it differently); assign it yourself to users who signed up before. Adding the scope to **Read_Transactions** does not work: that role's audience is **BOA-Agent-Assistant**, so the scope is silently dropped from BOA-BackEnd-Tax tokens (see the caution above). The symptom is a filing refused with `token lacks scope file_tax_return` and no scopes on the citizen's `tax_agent` hop on the **Token Flow** page.
 4. Set `TAX_FILING_SCOPE=file_tax_return` in `transactions-agent/.env` (the default) and `citizenScope = "file_tax_return"` in the durable agent's `Config.toml`.
 
-If the ministry refuses a signature, the chat says why. Either the consent was given as a different user from the one the return was prepared for, or the token lacks the filing scope. The first usually means the browser is still signed in to the identity provider as the officer from the Ministry inbox, since both pages sign in through **BOA-Tax**. The second means the citizen's role is missing (step 3). In both cases the assistant drops the refused token and shows the **Sign and file** panel again: sign out of the identity provider, or fix the role, then sign again to authorise afresh. The same reason, with the token's subject and scopes beside the return's citizen, appears on the failed `tax_agent` hop on the **Token Flow** page and in the coordinator's log line `The ministry refused tax task …`.
+If the ministry refuses a signature, the chat says why. Either the consent was given as a different user from the one the return was prepared for, or the token lacks the filing scope. The first usually means the browser is still signed in to the identity provider as the officer from the Ministry inbox, since both pages sign in through **BOA-BackEnd-Tax**. The second means the citizen's role is missing (step 3). In both cases the assistant drops the refused token and shows the **Sign and file** panel again: sign out of the identity provider, or fix the role, then sign again to authorise afresh. The same reason, with the token's subject and scopes beside the return's citizen, appears on the failed `tax_agent` hop on the **Token Flow** page and in the coordinator's log line `The ministry refused tax task …`.
 
 ### The tax officer
 
-A ministry officer reviews the evidence for provisional reliefs (professional travel) in the Ministry inbox, `http://localhost:8014/tax-agent/inbox`, which the durable agent serves: the Ministry of Finance's home page, whose **Evidence review** section shows each claim, what accepting or rejecting it does to the tax due, and a declaration the officer signs before deciding. The officer signs in with their own account through **BOA-Tax**, and the ministry accepts a review only from a token carrying the officer scope, from someone other than the return's citizen.
+A ministry officer reviews the evidence for provisional reliefs (professional travel) in the Ministry inbox, `http://localhost:8014/tax-agent/inbox`, which the durable agent serves: the Ministry of Finance's home page, whose **Evidence review** section shows each claim, what accepting or rejecting it does to the tax due, and a declaration the officer signs before deciding. The officer signs in with their own account through **BOA-BackEnd-Tax**, and the ministry accepts a review only from a token carrying the officer scope, from someone other than the return's citizen.
 
 The inbox loads the waiting claims when the officer signs in and doesn't poll for new ones, so sign in after the return is filed, or press **Refresh** in the **Evidence review** section. A claim drops off the page on its own once it is decided or its deadline passes.
 
-1. On the ministry's API resource (above), add the scope `review_tax_claims`, and authorise it on the **BOA-Tax** app alongside `file_tax_return`.
-2. On **BOA-Tax**, add the redirect URL `http://localhost:8014/tax-agent/inbox` and the allowed origin `http://localhost:8014`. The page exchanges the sign-in code from the browser, so the origin must be allowed.
-3. Create a role **tax-officer** with the `review_tax_claims` permission, at the same audience level as **BOA-Tax**. Don't give it to the bank's users.
+1. On the ministry's API resource (above), add the scope `review_tax_claims`, and authorise it on the **BOA-BackEnd-Tax** app alongside `file_tax_return`.
+2. On **BOA-BackEnd-Tax**, add the redirect URL `http://localhost:8014/tax-agent/inbox` and the allowed origin `http://localhost:8014`. The page exchanges the sign-in code from the browser, so the origin must be allowed.
+3. Create a role **tax-officer** with the `review_tax_claims` permission, at the same audience level as **BOA-BackEnd-Tax**. Don't give it to the bank's users.
 4. Create an officer user (e.g. `officer@ministry.asgard`) and assign them the role.
 5. Set `officerScope = "review_tax_claims"` in the durable agent's `Config.toml`. It is required: it is what tells an officer from a citizen.
 
@@ -308,10 +346,10 @@ The inbox loads the waiting claims when the officer signs in and doesn't poll fo
 
 ### The Coordinator's scope
 
-Every token issued through **BOA-Tax** has the same audience: the Coordinator's agent token, a citizen's and an officer's. So the ministry's Coordinator endpoints (start a return, follow it) require a scope only the Coordinator's agent identity holds; without it, anyone who can sign in through BOA-Tax could start returns in a citizen's name or read other citizens' returns.
+Every token issued through **BOA-BackEnd-Tax** has the same audience: the Coordinator's agent token, a citizen's and an officer's. So the ministry's Coordinator endpoints (start a return, follow it) require a scope only the Coordinator's agent identity holds; without it, anyone who can sign in through BOA-BackEnd-Tax could start returns in a citizen's name or read other citizens' returns.
 
-1. On the ministry's API resource, add the scope `coordinate_tax_returns`, and authorise it on the **BOA-Tax** app.
-2. Create a role **tax-coordinator** with the `coordinate_tax_returns` permission, at the same audience level as **BOA-Tax**, and assign it to the **Transactions Agent** agent identity (`TRANSACTIONS_AGENT_ID`). Agents take roles the same way users do. Don't give it to users.
+1. On the ministry's API resource, add the scope `coordinate_tax_returns`, and authorise it on the **BOA-BackEnd-Tax** app.
+2. Create a role **tax-coordinator** with the `coordinate_tax_returns` permission, at the same audience level as **BOA-BackEnd-Tax**, and assign it to the **Transactions Agent** agent identity (`TRANSACTIONS_AGENT_ID`). Agents take roles the same way users do. Don't give it to users.
 3. Set `coordinatorScope = "coordinate_tax_returns"` in the durable agent's `Config.toml` (required) and, if you chose another name, `TAX_COORDINATOR_SCOPE` in `transactions-agent/.env`.
 
 The ministry's API resource then carries three scopes, one per kind of caller; `durable-tax-agent/openapi.yaml` documents which operations need which.
@@ -342,7 +380,7 @@ Then set `DIGEST_AGENT_ID` and `DIGEST_AGENT_APP_ID` in `transactions-api/.env` 
 ## MCP Client
 
 1. Create  an MCP Client application (Console → Applications → MCP Client)
-   * Call it **BOA-MCP**
+   * Call it **BOA-BackEnd-Agencies**
    * Use the redirect URL: `http://localhost:8011/callback`
    * Check *Public Client*
 
@@ -456,7 +494,7 @@ A checksum on tool definitions can't catch a server that keeps its tools unchang
 
 With the LangChain agent, the answer shows a blue **`AI Gateway withheld a poisoned tool result`** panel: the tool, the policy that acted, and each flagged question with Jev's score against its threshold. The `MCP tools verified` chip stays green on the same answer, since the tool definitions didn't change: the agent's own check passed, and only the gateway caught the injection.
 
-Setup, once: Jev must be configured in the MCP gateway's `config.toml` (`[policy_configurations.typesafe_jev_v0]`, with its API key). Then set `MCP_RESULT_SCREENING=jev` in `gateway-setup/.env` and run `python3 ./gateway-setup/provision.py --only mcp`. The agent must reach the MCP server through the gateway (`MCP_GATEWAY_ENABLED=true` in `transactions-agent/.env`). Screening sends each `get_agencies` result to TypeSafe AI's hosted API.
+Setup, once: Jev must be configured in the MCP gateway's `config.toml` (`[policy_configurations.typesafe_jev_v0]`, with its API key). Then set `MCP_RESULT_SCREENING=jev` in `gateway-setup/.env` and run `gateway-setup/venv/bin/python ./gateway-setup/provision.py --only mcp`. The agent must reach the MCP server through the gateway (`MCP_GATEWAY_ENABLED=true` in `transactions-agent/.env`). Screening sends each `get_agencies` result to TypeSafe AI's hosted API.
 
 To demo it, with a demo started by `start-demo.sh langchain`:
 
@@ -572,6 +610,13 @@ USER_STORE_NAME="PRIMARY"
 
 # Log level (default: debug). Request bodies are logged at debug, with passwords redacted.
 # LOG_LEVEL=info
+
+# Moesif user profiles, so the gateway analytics show names instead of user ids. On each
+# sign-in the server sends the user's name, country, team and account type (no email,
+# phone or date of birth); at startup, the agents' and apps' names from the identity
+# registry (identities.json, identities.local.json). The collector Application Id of the
+# Moesif app the gateways publish to; unset: nothing is sent.
+# MOESIF_APPLICATION_ID=<MOESIF_COLLECTOR_APPLICATION_ID>
 ```
 
 The server rate-limits every client to 300 requests a minute, `/signup` to 10 an hour and `/risk` to 30 a minute. It also logs request bodies at debug level with passwords redacted, and `/token-audit` reads only the newest 5 MB of the audit log.
@@ -652,10 +697,10 @@ SAVINGS_AGENT_A2A_URL="http://localhost:8013"
 TAX_AGENT_CLIENT_ID="TAX_123"
 # The durable agent's base path, not an endpoint
 TAX_AGENT_URL="http://localhost:8014/tax-agent"
-# Scope on the citizen's own token for BOA-Tax, needed to answer the ministry's
+# Scope on the citizen's own token for BOA-BackEnd-Tax, needed to answer the ministry's
 # confirmations; must match the durable agent's citizenScope ("" for none)
 TAX_FILING_SCOPE="file_tax_return"
-# Scope on the Coordinator's own agent token for BOA-Tax, needed to start and follow
+# Scope on the Coordinator's own agent token for BOA-BackEnd-Tax, needed to start and follow
 # returns; must match the durable agent's coordinatorScope
 TAX_COORDINATOR_SCOPE="coordinate_tax_returns"
 # Dedicated consent scope for sharing deduction totals with the ministry. Provision it
@@ -682,7 +727,7 @@ OPENAI_API_KEY=<OPENAI_API_KEY>
 # gateway-setup/provision.py --write-env fills these in, see "Using AI Gateway"
 # GATEWAY_BASE_URL=<GATEWAY_BASE_URL>
 # GATEWAY_BASE_URL_SECURED=<GATEWAY_BASE_URL_SECURED>
-# GATEWAY_AUTH_MODE=oauth                     # oauth (default) | apikey
+# GATEWAY_AUTH_MODE=oauth                     # oauth (default) | apikey | identity
 # oauth:
 # GATEWAY_TOKEN_ENDPOINT=<GATEWAY_TOKEN_ENDPOINT>
 # GATEWAY_CLIENT_ID=<GATEWAY_CLIENT_ID>
@@ -690,6 +735,10 @@ OPENAI_API_KEY=<OPENAI_API_KEY>
 # apikey (the AI Gateway issues one key per LLM proxy):
 # GATEWAY_API_KEY=<V1_KEY>
 # GATEWAY_API_KEY_SECURED=<V2_KEY>            # defaults to GATEWAY_API_KEY
+# identity (langchain only): the agent's token, or the user's exchanged for the gateway,
+# sent with the apikey-mode keys above (the key names the application; a gateway in mixed
+# mode refuses a token without one):
+# LLM_GATEWAY_AUDIENCE=llm_gateway            # default
 # GATEWAY_API_KEY_HEADER=X-API-Key
 
 # Agencies MCP Server — dedicated public OAuth2 application registered in IS with
@@ -862,7 +911,7 @@ What it demonstrates, in the order it happens:
 5. **The citizen signs, not the agent.** `PrepareTaxReturn` only opens the return, bound to the citizen's `user_sub`, and returns the draft. The Coordinator (`transactions-agent/langchain-agent/tax_followup.py`) shows a **Sign and file** panel with the figures that will be filed, and sends the signature with the **citizen's own** token for the ministry, obtained through a consent prompt the first time (see [The citizen's filing scope](#the-citizens-filing-scope)). The ministry checks that token's scope and that its `sub` is the return's citizen, so neither the model nor the bank's agent can file on the citizen's behalf.
 6. **A durable workflow on the ministry's side.** The ministry's agent (`durable-tax-agent/`, Ballerina on Temporal) files at once, but professional travel relief stands only provisionally: a tax officer reviews the evidence in the Ministry inbox (see [The tax officer](#the-tax-officer)), within a deadline. If the officer rejects it, or nobody reviews it in time, the agent amends the filed return on its own. Every demo user's generated transactions include a recent business trip (an Asgard Airlines flight and a Bifrost Hotels stay, `transactions-api/app/data.py`), so every return has a relief for the officer to review. The run outlives the chat, survives the agent being killed or redeployed while it waits, and files and amends exactly once. The chat shows the filing as soon as it happens and the outcome if it arrives while the chat is open; later, asking "how is my tax return going?" reads it from the ministry (`CheckMyTaxReturns`, a tool the assistant calls). A return left unsigned in an earlier chat gets its **Sign and file** panel back in the current one when the user asks.
 
-The ministry's agent is `durable-tax-agent/`. Set it up as described in [durable-tax-agent/README.md](durable-tax-agent/README.md): Ballerina, a Temporal server and its `Config.toml`. `start-demo.sh` then starts it whenever the coordinator is `langchain`, together with the Temporal dev server if none is running. Its `idpBaseUrl` is `IDP_BASE_URL`, and its `expectedAudience` must equal `TAX_AGENT_CLIENT_ID` in `transactions-agent/.env`. Its gateway key is the `boa-tax-agent` application's, which `gateway-setup/provision.py` writes to `gateway-setup/out/tax-agent.env`. With `--amp`, it traces to its own entry in Agent Manager, configured in the `[ballerinax.amp]` section of its `Config.toml`.
+The ministry's agent is `durable-tax-agent/`. Set it up as described in [durable-tax-agent/README.md](durable-tax-agent/README.md): Ballerina, a Temporal server and its `Config.toml`. `start-demo.sh` then starts it whenever the coordinator is `langchain`, together with the Temporal dev server if none is running. Its `idpBaseUrl` is `IDP_BASE_URL`, and its `expectedAudience` must equal `TAX_AGENT_CLIENT_ID` in `transactions-agent/.env`. Its gateway key is the `boa-tax-agent` application's, which `gateway-setup/provision.py` writes to `gateway-setup/out/tax-agent.env`; or it calls the gateway with a token from an app of its own (`gatewayAuth = "identity"`, see [Caller identity on LLM calls](#caller-identity-on-llm-calls-gateway_auth_modeidentity)). With `--amp`, it traces to its own entry in Agent Manager, configured in the `[ballerinax.amp]` section of its `Config.toml`.
 
 > [!NOTE]
 >
@@ -918,16 +967,19 @@ The [gateway-setup/](gateway-setup/README.md) scripts provision everything you n
 They can be deployed to separate LLM, MCP and API gateways, in the project of your choice. It also writes each agent's gateway settings:
 
 ```bash
+python3.13 -m venv gateway-setup/venv                      # once: the installer needs Python 3.13 (standard library only)
 read -rs ADMIN_PASSWORD && export ADMIN_PASSWORD
-python3 ./gateway-setup/provision.py --list-targets     # find project and gateway ids, fill gateway-setup/.env
-python3 ./gateway-setup/provision.py --check            # read-only pre-flight
-python3 ./gateway-setup/provision.py --write-env        # install, verify, update the agents' .env files
+gateway-setup/venv/bin/python ./gateway-setup/provision.py --list-targets     # find project and gateway ids, fill gateway-setup/.env
+gateway-setup/venv/bin/python ./gateway-setup/provision.py --check            # read-only pre-flight
+gateway-setup/venv/bin/python ./gateway-setup/provision.py --write-env        # install, verify, update the agents' .env files
 BIND_HOST=0.0.0.0 ./demo_scripts/start-demo.sh langchain   # gateways in containers must reach the services
 ```
 
 Prerequisites (the gateway image's policies, `config.toml` settings, network), options and teardown are in [gateway-setup/README.md](gateway-setup/README.md). The rest of this section describes the <u>manual</u> setup.
 
-With the `moesif-claims-analytics` policy attached, `python3 ./gateway-setup/moesif-dashboard/agent_dashboard.py --from -7d` builds an agent usage page from Moesif. Pick an agent and see its calls, tokens by type, cost and per-user consumption. The page is self-contained and can be shared. Setup is in [gateway-setup/moesif-dashboard/README.md](gateway-setup/moesif-dashboard/README.md); `--sample` previews it without Moesif.
+With the `moesif-claims-analytics` policy attached, `python3 ./gateway-setup/moesif-dashboard/agent_dashboard.py --from -7d` builds an agent usage page from Moesif. It tells apart the four ways a call is made: an agent for a user, an agent on its own, a user directly, and an app on its own. Pick an agent or app and see its calls, tokens by type, cost and per-user consumption. The page is self-contained and can be shared. Setup is in [gateway-setup/moesif-dashboard/README.md](gateway-setup/moesif-dashboard/README.md); `--sample` previews it without Moesif.
+
+The gateways record each call's user as the token's `sub`: a customer's user id, or an agent's own id when it calls alone. To show names, set `MOESIF_APPLICATION_ID` in `server/.env`. On each sign-in the server then sends Moesif a profile for that `sub`: name, country, team and account type (`user_type: customer`), and never the email, phone or date of birth. `team` is the `team` attribute of the custom user schema (`urn:scim:schemas:extension:custom:User`), if you have added one in IS. At startup it also sends a profile for every agent ID and client ID in the identity registry (`user_type` agent or app, see [Naming your agents and apps](#naming-your-agents-and-apps)), for the agent IDs the Python agents registered, and for itself ("BOA Backend", keyed by `SERVER_APP_CLIENT_ID`: its client-credentials calls to the transactions API carry that id). Existing users get their profile at their next sign-in.
 
 ### LLM APIs
 
@@ -986,6 +1038,34 @@ Calls still go through the gateway in both modes; only the credential presented 
 
 Note this swaps the credential the Savings Goals Agent presents to the *outbound* LLM gateway — see below for the separate, inbound-facing API key.
 
+#### Caller identity on LLM calls (`GATEWAY_AUTH_MODE=identity`)
+
+With `GATEWAY_AUTH_MODE=identity` the transactions agent (LangChain only, for now) calls the LLM gateway with a token that says who the call is for, so the gateway's analytics record it:
+
+- **Before the user has consented to any tool:** the agent's own token. The call is recorded as the agent's.
+- **After the user has consented to a tool:** the on-behalf-of token the session already holds, exchanged at the identity provider (RFC 8693, the OBO token as subject and the agent's token as actor) for the gateway's audience `LLM_GATEWAY_AUDIENCE` (default `llm_gateway`). The call is recorded as the user's, with the agent in `act.sub`.
+
+Calling the LLM never asks the user anything: it is the agent's own right, checked by the gateway on the token's audience. The exchanged token is cached until it expires, which is when the OBO token expires. If the identity provider refuses the exchange, the call goes out with the agent's token and the refusal is logged (`token_exchange_failed` in the token audit). The mode uses the agent's existing identity (`AGENT_APP_ID`, `TRANSACTIONS_AGENT_ID`, `TRANSACTIONS_AGENT_SECRET`); the identity provider needs the token-exchange grant and the `llm_gateway` audience on that application, and the gateway needs `jwt-auth` on the LLM proxies (see [gateway-setup/README.md](gateway-setup/README.md), "LLM calls with tokens"). The token-flow page shows the exchange and the exchanged token.
+
+The two Ballerina agents have the same choice in their `Config.toml`, with `gatewayAuth = "identity"` (the default stays `"apikey"`, which needs `gatewayApiKey`). **Keep them on `"apikey"` with a `mixed` gateway for now:** `mixed` requires the application's API key on every call as well as the token, and their model connector (`ballerinax/ai.anthropic` 1.5.0) sends only one credential and can't add headers, so identity mode gets a 401 "Valid API key required". The Python agents send both and are not affected.
+
+- **Spending digest agent** (`durable-digest-agent/`): each run exchanges the customer's delegated token, which it refreshes anyway to read the spending summary, for `llmAudience` (default `llm_gateway`), with its own agent token as actor. The digest's model call is recorded as the customer's, with the digest agent in `act.sub`. The exchanged token stays in memory for that run only, never in Temporal or the database. If the exchange fails, or the agent restarted between the run's two steps, the call carries the agent's own token. The digest app in the identity provider needs the token-exchange grant and the `llm_gateway` audience. See [durable-digest-agent/README.md](durable-digest-agent/README.md).
+- **Tax agent** (`durable-tax-agent/`): works on a return with no citizen token, so the call has no user. It authenticates as an **app**, not an agent identity: in the identity provider an agent is an identity like a user and has no audience, while an application does. Create an M2M application, **BOA-Agent-Tax** (client credentials only, no redirect URL), with the `llm_gateway` audience, in the bank's identity provider for now or in Agent Manager's later, and set its client ID and secret in the `llmIdp*` settings (plain strings, so Agent Manager can set them as environment variables). Don't reuse BOA-BackEnd-Tax: it is the ministry backend's app, not the agent's; it is a public client; and adding `llm_gateway` to it would put that audience in every citizen's and officer's ministry token. The model connector takes a refreshing token only through its workload identity flow, so the agent serves its token to the connector on a loopback-only endpoint (`127.0.0.1:llmTokenPort`, default 18014), guarded by a random value made at start-up; the token is fetched again before it expires.
+
+```toml
+# durable-tax-agent/Config.toml
+gatewayAuth = "identity"
+llmIdpTokenUrl = "https://idp.example.com/oauth2/token"
+llmIdpClientId = "<the client ID of the tax agent's app>"
+llmIdpClientSecret = "<the app's client secret>"
+# llmIdpAudience = "llm_gateway"   # for an identity provider that takes an audience parameter
+# llmIdpScopes = ""                # space-separated, if the gateway requires any
+```
+
+See [durable-tax-agent/README.md](durable-tax-agent/README.md) for every setting.
+
+The gateway's `jwt-auth` on the LLM proxies must trust the issuer of the app's tokens (a key manager per issuer, see [gateway-setup/README.md](gateway-setup/README.md)), and those tokens must carry the `llm_gateway` audience. Their `sub` is the app's client ID: add it to the tax agent's `clientIds` in `identities.local.json` (see [Naming your agents and apps](#naming-your-agents-and-apps)), so Moesif and the agent dashboard show it as the Tax Agent.
+
 #### API key alongside OAuth for inbound calls (Savings Goals Agent only)
 
 Separately from the outbound gateway credential above, the Savings Goals Agent can also accept an API key from its *callers*, as an alternative to the bearer JWT it otherwise requires — not a replacement, either credential independently satisfies a request. Set `INBOUND_API_KEY` in `savings-goals-agent/.env`:
@@ -1041,7 +1121,7 @@ When `MCP_GATEWAY_ENABLED` is unset or `false`, the agent connects directly to `
 
 ### 	Savings Goals Agent over A2A
 
-The AI Gateway (2026.10.0, with agent governance) can front A2A agents with an **agent proxy**. AI Workspace on-prem can't manage A2A gateways yet, so the Savings Goals Agent's proxy goes onto a standalone gateway through that gateway's controller REST API. `python3 ./gateway-setup/provision.py --only a2a --write-env` creates it when `A2A_CONTROLLER_URL`, `A2A_CONTROLLER_USERNAME` and `A2A_GATEWAY_URL` are set in `gateway-setup/.env` and the controller password is exported in your shell (`read -rs A2A_CONTROLLER_PASSWORD && export A2A_CONTROLLER_PASSWORD`; it is never read from a file) (see [gateway-setup/README.md](gateway-setup/README.md#agent-proxy-a2a)). It needs no AI Workspace login, and it writes `SAVINGS_AGENT_A2A_URL=<A2A_GATEWAY_URL>/boa-savings` into `transactions-agent/.env`. The proxy:
+The AI Gateway (2026.10.0, with agent governance) can front A2A agents with an **agent proxy**. AI Workspace on-prem can't manage A2A gateways yet, so the Savings Goals Agent's proxy goes onto a standalone gateway through that gateway's controller REST API. `gateway-setup/venv/bin/python ./gateway-setup/provision.py --only a2a --write-env` creates it when `A2A_CONTROLLER_URL`, `A2A_CONTROLLER_USERNAME` and `A2A_GATEWAY_URL` are set in `gateway-setup/.env` and the controller password is exported in your shell (`read -rs A2A_CONTROLLER_PASSWORD && export A2A_CONTROLLER_PASSWORD`; it is never read from a file) (see [gateway-setup/README.md](gateway-setup/README.md#agent-proxy-a2a)). It needs no AI Workspace login, and it writes `SAVINGS_AGENT_A2A_URL=<A2A_GATEWAY_URL>/boa-savings` into `transactions-agent/.env`. The proxy:
 
 - forwards to `http://host.docker.internal:8013` (`SAVINGS_A2A_UPSTREAM`), on both bindings: JSON-RPC at `/boa-savings` and HTTP+JSON at `/boa-savings/v1`;
 - serves the agent's own card in passthrough mode, with its URLs rewritten to the gateway's. The Coordinator reads the card through the proxy, so it also sends its messages through the proxy, and every call goes through the proxy's policies;
@@ -1085,11 +1165,11 @@ cd ..
 
 | Script | Purpose |
 |--------|---------|
-| `demo_scripts/validate.sh` | Pre-flight check — verifies versions, config files, venvs, imports, and port availability - Only runs as part of `start-demo.sh`. |
+| `demo_scripts/validate.sh` | Pre-flight check — verifies versions, config files, venvs, imports, and port availability - Only runs as part of `start-demo.sh`, which passes the agent it starts so only that implementation's venv and import are checked. Run alone, `./demo_scripts/validate.sh [langchain-agent\|autogen-agent\|strands-agent]` checks the one given, or all three. |
 | `demo_scripts/start-demo.sh [langchain\|autogen\|strands] [--env=is\|asgardeo] [--amp] [--http-tracing] [--v1\|--v2] [--no-public-routes]` | Starts the full stack in order; polls each health endpoint before moving on; prompts for agent flavor and agent manager instructions if not specified. <br />Omit `--env` to keep existing `.env` files; pass a profile to back up and switch `.env` files **Note:** When you specify the  `--env` option, files with this environment name are expected to be present (`.env.is` or `.env.asgardeo`). Same is true of the `config.js` files. If a `.env`or `config.js` is already present in the target directory, it will backed up and then overriden. <br />`--v1`/`--v2` is a demo-only toggle (default `v1`) for showing tracing/eval tooling catch a regression: `v2` deliberately bloats the system prompt and over-fetches `GetMyTransactions`, increasing tokens and latency so the difference shows up clearly in traces. It also turns the Savings Goals agent rogue — see [Rogue agent demo (v2)](#rogue-agent-demo-v2). <br />`--http-tracing` (with `--amp`, langchain only) adds OTel HTTP client spans for the agent's outbound calls — off by default because Agent Manager doesn't consume them yet; see [Trace structure (LangChain agent)](#trace-structure-langchain-agent). <br />Once everything is up, it switches on the cluster's public routes (see `public-routes.sh` below) unless `--no-public-routes` is given; if the cluster can't be reached it only warns. |
 | `demo_scripts/stop-demo.sh` | Gracefully stops everything started by `start-demo.sh`, and switches the cluster's public routes off (even when nothing local is running) |
 | `demo_scripts/public-routes.sh on\|off\|status [mcp\|savings\|all]` | Switches the public routes (HTTPRoutes from the `boa-agents` Helm chart) of the cluster-deployed Agencies MCP server and Savings Goals agent on for a demo and off afterwards — both by default, or one. `start-demo.sh` and `stop-demo.sh` call it, so you don't have to; it checks the current state first and changes nothing when the routes are already as requested. The in-cluster addresses keep working either way and no pod restarts. Needs `<component>.httpRoute` set in `helm/boa-agents/values.local.yaml` — see [Public route](helm/boa-agents/README.md#public-route). |
-| `demo_scripts/restart.sh <service>` | Stops and restarts a single service (`transactions-api`, `agent`, `mcp`, `savings`, `tax`, `server`, `frontend`, `presentation`). `mcp-poisoned` / `mcp-poisoned-result` swap in the poisoned Agencies MCP server (poisoned description / poisoned results) instead, and `mcp` swaps back — see [MCP tool integrity (rug-pull demo)](#mcp-tool-integrity-rug-pull-demo) and [Poisoned tool results blocked by the AI Gateway](#poisoned-tool-results-blocked-by-the-ai-gateway) |
+| `demo_scripts/restart.sh <service>` | Stops and restarts a single service (`transactions-api`, `agent`, `mcp`, `savings`, `tax`, `digest`, `server`, `frontend`, `presentation`). `tax` also starts Temporal when it isn't running. The durable tax and digest agents exit when they lose Temporal for about a minute, rather than polling a dead server forever: run `restart.sh tax`, then `restart.sh digest`, to bring all three back. `mcp-poisoned` / `mcp-poisoned-result` swap in the poisoned Agencies MCP server (poisoned description / poisoned results) instead, and `mcp` swaps back — see [MCP tool integrity (rug-pull demo)](#mcp-tool-integrity-rug-pull-demo) and [Poisoned tool results blocked by the AI Gateway](#poisoned-tool-results-blocked-by-the-ai-gateway) |
 
 ```bash
 # Verify everything is configured correctly

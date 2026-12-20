@@ -250,7 +250,7 @@ components:
       type: oauth2
       description: >-
         Tokens from the identity provider at the agent's idpBaseUrl, whose audience is the agent's
-        expectedAudience (the BOA-Tax client ID). Every caller's token has that audience, so the scope
+        expectedAudience (the BOA-BackEnd-Tax client ID). Every caller's token has that audience, so the scope
         is what tells the Coordinator, a citizen and an officer apart. Besides the scope, a signature must come from
         the citizen the return was started for, and an officer can't review their own return.
         The scope names are configured as coordinatorScope, citizenScope and officerScope.

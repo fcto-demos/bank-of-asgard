@@ -40,7 +40,7 @@ from traceloop.sdk.tracing import set_conversation_id
 from pydantic import BaseModel, PrivateAttr
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from audit_log import emit_token_event, register_actor_name, set_transaction
+from audit_log import emit_token_event, set_transaction
 from gateway import GatewayTokenManager, GatewayBearerAuth, GatewayApiKeyAuth
 from tax_rules import assess
 
@@ -60,10 +60,9 @@ IDP_BASE_URL = os.environ["IDP_BASE_URL"]
 SSL_VERIFY = os.environ.get("SSL_VERIFY", "true").lower() != "false"
 EXPECTED_AUDIENCE = os.environ["EXPECTED_AUDIENCE"]
 
-# The resource label "tax_agent" (used as a destination in transactions-agent's
-# service.py) and this service's own name both refer to the same real entity —
-# register the synonym so they don't fragment into separate actors in the audit trail.
-register_actor_name("tax-agent", "Tax Agent")
+# The resource label "tax_agent" (a destination in transactions-agent's service.py) and
+# this service's own name are both labels of one component in identities.json, so the
+# audit trail shows them as one actor.
 
 
 class GatewayChatAnthropic(ChatAnthropic):

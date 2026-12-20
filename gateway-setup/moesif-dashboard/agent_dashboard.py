@@ -38,7 +38,9 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "dashboard.html"
 DEFAULT_OUT = HERE / "out" / "agent-dashboard.html"
-DEFAULT_AGENTS = HERE / "agents.local.json"
+# The identity registry (see README.md, "Naming your agents and apps"): names agents and apps.
+REPO_ROOT = HERE.parent.parent
+IDENTITY_FILES = ("identities.json", "identities.local.json")
 SOURCE = "moesif-claims-analytics"
 DEFAULT_API_BASE = "https://api.moesif.com/v1"
 # Moesif stores a metadata key's dots as underscores: the policy's "act.sub" claim
@@ -174,7 +176,7 @@ class Normalizer:
         # Display names only: any named Moesif profile, so a client that calls with its own
         # token (the BOA backend) shows its name. Never used to decide who is an agent.
         self.caller_names = caller_names or {}
-        # Who is an agent: profiles with user_type agent and agents.local.json keys (both in
+        # Who is an agent: profiles with user_type agent and the registry's agent IDs (both in
         # agent_names), act.sub ids, and the agent ids aliases point to. A caller that is none
         # of these is an app. app_ids: profiles with user_type app, a client, never a person.
         self.agent_ids = (set(agent_names) | set(agent_names.values()) | set(self.aliases.values())
@@ -456,10 +458,10 @@ def sample_events(now: datetime, days: int = 7) -> tuple[list[dict], dict[str, s
     rng = random.Random(7)  # noqa: S311 (sample data, not security)
     agents = {
         "11111111-aaaa-4000-8000-000000000001": "Transactions Agent",
-        "22222222-bbbb-4000-8000-000000000002": "Savings Agent",
+        "22222222-bbbb-4000-8000-000000000002": "Savings Goals Agent",
         "33333333-cccc-4000-8000-000000000003": "Tax Agent",
     }
-    weights = {"Transactions Agent": 6, "Savings Agent": 3, "Tax Agent": 1}
+    weights = {"Transactions Agent": 6, "Savings Goals Agent": 3, "Tax Agent": 1}
     users = [f"{n}@example.com" for n in
              ("thor", "freya", "loki", "sif", "heimdall", "idun", "bragi", "tyr")]
     models = [("claude-haiku-5-5", 0.000001, 0.000005), ("claude-sonnet-5-5", 0.000003, 0.000015)]
@@ -562,15 +564,81 @@ def sample_app_events(rng: random.Random, start: datetime, days: int, users: lis
 # ── Output ───────────────────────────────────────────────────────────────────
 
 
-def load_agent_names(path: Path | None) -> dict[str, str]:
-    if path is None:
-        path = DEFAULT_AGENTS if DEFAULT_AGENTS.exists() else None
-    if path is None:
+IDENTIFIER_FIELDS = ("labels", "gatewayApps", "clientIds")
+TEXT_FIELDS = ("name", "kind", "agentId")
+
+
+def valid_fields(fields: object, where: str) -> dict[str, Any]:
+    """The fields of one component that have the expected type: the identifier fields a list
+    of strings, name, kind and agentId a string. Anything else is reported and left out."""
+    if not isinstance(fields, dict):
+        print(f"  {where} is not an object — skipped", file=sys.stderr)
         return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise SystemExit(f"{path}: expected an object mapping identifiers to agent names")
-    return {str(k): str(v) for k, v in data.items() if not str(k).startswith("_")}
+    valid: dict[str, Any] = {}
+    for field in (*IDENTIFIER_FIELDS, *TEXT_FIELDS):
+        value = fields.get(field)
+        if value is None:
+            continue
+        if field in IDENTIFIER_FIELDS:
+            ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
+        else:
+            ok = isinstance(value, str)
+        if ok:
+            valid[field] = value
+        else:
+            kind = "a list of strings" if field in IDENTIFIER_FIELDS else "a string"
+            print(f"  {where}: {field} is not {kind} — skipped", file=sys.stderr)
+    return valid
+
+
+def load_identities(root: Path) -> dict[str, dict[str, Any]]:
+    """The registry's components, identities.local.json's fields added to identities.json's:
+    lists joined, values replaced. A missing file is skipped; an unreadable file, or a field
+    of the wrong type, is reported and skipped."""
+    components: dict[str, dict[str, Any]] = {}
+    for name in IDENTITY_FILES:
+        path = root / name
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            print(f"  {path}: {err} — file skipped", file=sys.stderr)
+            continue
+        loaded = data.get("components") if isinstance(data, dict) else None
+        if not isinstance(loaded, dict):
+            print(f'  {path}: "components" is not an object — file skipped', file=sys.stderr)
+            continue
+        for key, raw in loaded.items():
+            fields = valid_fields(raw, f"{name}: {key}")
+            if not fields:
+                continue
+            into = components.setdefault(key, {})
+            for field, value in fields.items():
+                if isinstance(value, list):
+                    known = into.setdefault(field, [])
+                    known.extend(v for v in value if v not in known)
+                else:
+                    into[field] = value
+    return components
+
+
+def registry_names(components: dict[str, dict[str, Any]]) -> tuple[dict[str, str], dict[str, str]]:
+    """(agent identifier -> name, app client ID -> name). An agent's identifiers are its IS
+    agent ID, its applications' client IDs and its gateway applications' names (on API-key
+    calls); an app's are its client IDs."""
+    agents: dict[str, str] = {}
+    apps: dict[str, str] = {}
+    for fields in components.values():
+        name = fields.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        ids = [fields.get("agentId"), *(fields.get("clientIds") or [])]
+        if fields.get("kind") == "agent":
+            agents.update({str(i): name for i in [*ids, *(fields.get("gatewayApps") or [])] if i})
+        elif fields.get("kind") == "app":
+            apps.update({str(i): name for i in ids if i})
+    return agents, apps
 
 
 def resolve_time(value: str, now: datetime) -> str:
@@ -637,9 +705,9 @@ def main() -> int:
                     help="Moesif application to read (Management API app_id; default: the key's"
                          " own app). Env MOESIF_APP_ID")
     ap.add_argument("--api-base", default=os.environ.get("MOESIF_API_BASE", DEFAULT_API_BASE))
-    ap.add_argument("--agents", type=Path,
-                    help=f"JSON object mapping agent identifiers to names (default {DEFAULT_AGENTS.name}"
-                         " if present)")
+    ap.add_argument("--identities", type=Path, default=REPO_ROOT,
+                    help="folder holding the identity registry, identities.json and"
+                         " identities.local.json (default: the repository root)")
     ap.add_argument("--agent-field", action="append", dest="agent_fields",
                     help="event field naming the agent when the call carries no IS agent id"
                          " (act.sub, or a user_id that is an agent); repeat for fallbacks, first"
@@ -668,11 +736,12 @@ def main() -> int:
 
     now = datetime.now(timezone.utc)
     client: MoesifSearch | None = None
-    agent_names = load_agent_names(args.agents)
+    agent_names, registry_apps = registry_names(load_identities(args.identities))
     window = (resolve_time(args.date_from, now), resolve_time(args.date_to, now))
 
-    caller_names: dict[str, str] = {}  # any named profile: display names for callers
-    app_ids: set[str] = set()  # profiles with user_type app: clients, never people
+    # Display names for callers: the registry's apps, then any named profile.
+    caller_names: dict[str, str] = dict(registry_apps)
+    app_ids: set[str] = set(registry_apps)  # clients, never people: the registry's and user_type app
     if args.sample:
         raw, agent_names = sample_events(now)
         caller_names, app_ids = dict(SAMPLE_CALLERS), {"boa-backend-client"}
@@ -712,9 +781,9 @@ def main() -> int:
         ids = {u for u in (first_value(e, [args.user_field]) for e in raw) if u and u != ANONYMOUS}
         profiles = fetch_profiles(client, sorted(ids | act_ids))
         profile_agents, user_names = profile_names(profiles)
-        caller_names = {uid: str(m["name"]) for uid, m in profiles.items()}
-        app_ids = {uid for uid, m in profiles.items() if m.get("user_type") in ("app", "service")}
-        agent_names = {**profile_agents, **agent_names}  # agents.local.json wins
+        caller_names = {**{uid: str(m["name"]) for uid, m in profiles.items()}, **registry_apps}
+        app_ids |= {uid for uid, m in profiles.items() if m.get("user_type") in ("app", "service")}
+        agent_names = {**profile_agents, **agent_names}  # the registry wins
     aliases = learn_aliases(raw, fallback_fields, args.user_field, set(agent_names) | act_ids)
     normalize = Normalizer(fallback_fields, args.user_field, agent_names,
                            args.pseudonymize_users, user_names, aliases, caller_names,
@@ -730,9 +799,10 @@ def main() -> int:
     named = set(agent_names.values()) | set(caller_names.values()) | {UNKNOWN_AGENT}
     unnamed = [a for a in agents if a not in named]
     if unnamed:
-        print(f"  note: shown as found on the events: {', '.join(unnamed)}. Name an agent in"
-              f" {DEFAULT_AGENTS.name} (see agents.sample.json), an app with a Moesif profile;"
-              " an id with neither counts as an app when it calls without a user.", file=sys.stderr)
+        print(f"  note: shown as found on the events: {', '.join(unnamed)}. Name them in"
+              " identities.local.json at the repository root (see identities.local.example.json):"
+              " an agent's agentId or clientIds, an app's clientIds. An id named nowhere counts as"
+              " an app when it calls without a user.", file=sys.stderr)
     return 0
 
 

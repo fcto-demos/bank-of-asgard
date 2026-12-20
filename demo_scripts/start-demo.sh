@@ -259,6 +259,40 @@ if $USE_AMP; then
     fi
 fi
 
+# The identity registry names agents and apps for the token audit, the server's Moesif profiles
+# and the agent dashboard: identities.json (tracked) plus identities.local.json (this
+# deployment's IDs). Problems are reported here, before anything starts; none stops the demo.
+while IFS= read -r line; do
+    [[ -n "$line" ]] && warn "$line"
+done < <(DIGEST_ON="$DIGEST_ENABLED" TAX_ON="$TAX_ENABLED" python3 - "$ROOT" <<'PY'
+import json, os, re, sys
+root = sys.argv[1]
+components = {}
+for name in ("identities.json", "identities.local.json"):
+    path = os.path.join(root, name)
+    if not os.path.exists(path):
+        if name == "identities.local.json":
+            print("No identities.local.json: agents known only by their IDs show as IDs. Copy identities.local.example.json (see 'Naming your agents and apps' in README.md)")
+        else:
+            print("identities.json is missing: agents and apps show as raw IDs")
+        continue
+    try:
+        for key, fields in (json.load(open(path)).get("components") or {}).items():
+            into = components.setdefault(key, {})
+            for field, value in (fields or {}).items():
+                into[field] = into.get(field, []) + value if isinstance(value, list) else value
+    except Exception as err:
+        print(f"{name} is not valid JSON or not shaped like identities.json ({err}): the agents skip what they can't use")
+def tax_uses_identity():
+    path = os.path.join(root, "durable-tax-agent", "Config.toml")
+    return os.path.exists(path) and re.search(r'^gatewayAuth\s*=\s*"identity"', open(path).read(), re.M)
+if os.environ.get("DIGEST_ON") == "true" and not components.get("digest-agent", {}).get("agentId"):
+    print("identities.local.json has no agentId for digest-agent: the digest agent's calls for customers show its IS agent ID, not its name")
+if os.environ.get("TAX_ON") == "true" and tax_uses_identity() and not components.get("tax-agent", {}).get("clientIds"):
+    print("identities.local.json has no clientIds for tax-agent: the tax agent's LLM calls (gatewayAuth = \"identity\") show the BOA-Agent-Tax client ID, not its name")
+PY
+)
+
 ok "Using agent: ${AGENT_ARG}"
 
 # ── IDP environment selection ─────────────────────────────────────────────────

@@ -158,8 +158,8 @@ async function createUser(userData) {
   return response;
 };
 
-// Roles every new user gets: reading their transactions (BOA-Agent) and filing their tax
-// return (BOA-Tax). Each is assigned on its own, so a missing role doesn't block the other.
+// Roles every new user gets: reading their transactions (BOA-Agent-Assistant) and filing their tax
+// return (BOA-BackEnd-Tax). Each is assigned on its own, so a missing role doesn't block the other.
 const assignSignupRoles = async (userId, route) => {
   for (const roleName of [TRANSACTIONS_ROLE_NAME, TAXPAYER_ROLE_NAME].filter(Boolean)) {
     try {
@@ -548,6 +548,7 @@ app.get("/token-audit", (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`🌐 Server running at: http://${HOST}:${PORT}`);
-  // The agents' Moesif profiles, so their own calls read as e.g. "Transactions Agent".
-  void syncAgents(path.join(__dirname, "..", ".demo-logs", "actor-names.json"), logger);
+  // The agents' and apps' Moesif profiles, from the identity registry, so their own calls read
+  // as e.g. "Transactions Agent".
+  void syncAgents(path.join(__dirname, ".."), logger);
 });

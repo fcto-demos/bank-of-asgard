@@ -675,7 +675,7 @@ body { display: flex; flex-direction: column; background: var(--page); color: va
       // with the server's own client-credentials token.
       build: (o) => [
         hop('user', 'app', 'CALL', 'SIGN IN', 'The user clicks Sign in', 'Bank of Asgard App · AsgardeoProvider', { chat: [{ t: 'note', text: 'Redirecting to the Identity Server…' }] }),
-        step('app', 'is', 'USER', 'PKCE CHALLENGE', 'OIDC authorization request', 'GET /oauth2/authorize · SPA client (BOA-Frontend) · code_challenge (S256)'),
+        step('app', 'is', 'USER', 'PKCE CHALLENGE', 'OIDC authorization request', 'GET /oauth2/authorize · SPA client (BOA-FrontEnd-App) · code_challenge (S256)'),
         check('is', 'USER', 'USER AUTHENTICATED', 'The user signs in at the Identity Server', 'login page · adaptive authentication'),
         step('is', 'app', 'USER', 'AUTH CODE', 'Identity Server redirects back with a code', 'bound to the PKCE challenge'),
         step('app', 'is', 'USER', 'CODE → TOKEN', 'The app exchanges the code', 'POST /oauth2/token · code_verifier, no client secret'),

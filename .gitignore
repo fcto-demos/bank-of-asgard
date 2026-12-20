@@ -36,6 +36,9 @@ gateway-setup/out/
 *.gateway.bak
 # Moesif agent dashboard: built pages hold user ids and usage; the agent map holds deployment client ids
 gateway-setup/moesif-dashboard/out/
+# Deployment IDs for identities.json (see identities.local.example.json)
+identities.local.json
+# Its predecessor, retired 2026-12-20: still ignored so a leftover copy can't be committed
 gateway-setup/moesif-dashboard/agents.local.json
 
 # Python virtual environments

@@ -2,30 +2,33 @@
 configurable string gatewayBaseUrl = ?;
 
 # How the model call is authenticated at the gateway (llm_token.bal): "apikey" sends
-# `gatewayApiKey`; "identity" sends this agent's own access token, from `[llmOAuth2]`.
+# `gatewayApiKey`; "identity" sends this agent's own access token, from the `llmIdp*` settings.
 configurable string gatewayAuth = GATEWAY_AUTH_APIKEY;
 
 # The API key the gateway issued to the `boa-tax-agent` application for that proxy.
 # Same value as `GATEWAY_API_KEY` in `tax-agent/.env`. Required when `gatewayAuth` is "apikey".
 configurable string gatewayApiKey = "";
 
-# This agent's identity at the identity provider that issues it (for example Agent Manager's), for
-# its own token at the LLM gateway (client credentials). Used when `gatewayAuth` is "identity".
-type LlmOAuth2Config record {|
-    # The identity provider's token endpoint
-    string tokenUrl;
-    # This agent's client ID
-    string clientId;
-    # This agent's client secret
-    string clientSecret;
-    # Scopes to ask for, if the gateway requires any
-    string[] scopes = [];
-    # The audience to ask for, for example `llm_gateway`, for an identity provider that takes an
-    # `audience` parameter. Leave empty when the client's configured audience is used instead.
-    string audience = "";
-|};
+// The tax agent's app at an identity provider (the bank's for now, Agent Manager's later): a
+// confidential app with the client credentials grant and the LLM gateway's audience. An agent
+// identity has no audience; the app does. Used when `gatewayAuth` is "identity".
+// Plain strings, so Agent Manager can set each as a `BAL_CONFIG_VAR_<NAME>` environment variable.
 
-configurable LlmOAuth2Config llmOAuth2 = {tokenUrl: "", clientId: "", clientSecret: ""};
+# The identity provider's token endpoint.
+configurable string llmIdpTokenUrl = "";
+
+# The client ID of the tax agent's app.
+configurable string llmIdpClientId = "";
+
+# The app's client secret.
+configurable string llmIdpClientSecret = "";
+
+# Scopes to ask for, separated by spaces, if the gateway requires any.
+configurable string llmIdpScopes = "";
+
+# The audience to ask for, for example `llm_gateway`, for an identity provider that takes an
+# `audience` parameter. Leave empty when the client's configured audience is used instead.
+configurable string llmIdpAudience = "";
 
 # The loopback port where the model provider gets this agent's token in identity mode. Only
 # 127.0.0.1 listens on it.
@@ -87,8 +90,8 @@ function validateGatewayAuth() returns error? {
     if gatewayAuth != GATEWAY_AUTH_IDENTITY {
         return error("gatewayAuth must be \"apikey\" or \"identity\"");
     }
-    if llmOAuth2.tokenUrl.trim() == "" || llmOAuth2.clientId.trim() == "" || llmOAuth2.clientSecret.trim() == "" {
-        return error("[llmOAuth2] tokenUrl, clientId and clientSecret must be set when gatewayAuth is \"identity\"");
+    if llmIdpTokenUrl.trim() == "" || llmIdpClientId.trim() == "" || llmIdpClientSecret.trim() == "" {
+        return error("llmIdpTokenUrl, llmIdpClientId and llmIdpClientSecret must be set when gatewayAuth is \"identity\"");
     }
     if llmTokenPort < 1 || llmTokenPort > 65535 {
         return error("llmTokenPort must be a port number");

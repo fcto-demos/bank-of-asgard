@@ -1,0 +1,60 @@
+{
+  "_comment": [
+    "One registry of who is who: the name every component shows under, and every identifier it appears with.",
+    "This file holds what is the same for everyone. Deployment IDs (IS agent IDs, client IDs) go in identities.local.json (gitignored), keyed the same way: its fields are added to these.",
+    "kind: agent (an AI agent), app (a client that calls on its own), api (an API or service called), other (a label only).",
+    "Fields: name; kind; labels (identifiers used in code and the token audit: service names, AuthConfig resource labels); gatewayApps (gateway application names, on API-key calls); agentId (the IS agent identity's ID); clientIds (IS application client IDs whose tokens name this component).",
+    "Read by: the agents' token audit (Token Flow page labels), the backend server (Moesif profiles, at its start) and gateway-setup/moesif-dashboard/agent_dashboard.py. See README.md, 'Naming your agents and apps'."
+  ],
+  "components": {
+    "transactions-agent": {
+      "name": "Transactions Agent",
+      "kind": "agent",
+      "labels": ["transactions-agent"],
+      "gatewayApps": ["Bank of Asgard - Transactions Agent"]
+    },
+    "savings-agent": {
+      "name": "Savings Goals Agent",
+      "kind": "agent",
+      "labels": ["savings-goals-agent", "savings_agent"],
+      "gatewayApps": ["Bank of Asgard - Savings Goals Agent"]
+    },
+    "tax-agent": {
+      "name": "Tax Agent",
+      "kind": "agent",
+      "labels": ["tax-agent", "durable-tax-agent", "tax_agent"],
+      "gatewayApps": ["Bank of Asgard - Tax Agent"]
+    },
+    "digest-agent": {
+      "name": "Spending Digest Agent",
+      "kind": "agent",
+      "labels": ["durable-digest-agent"],
+      "gatewayApps": ["Bank of Asgard - Digest Agent"]
+    },
+    "backend-server": {
+      "name": "BOA Backend",
+      "kind": "app",
+      "labels": ["server"]
+    },
+    "transactions-api": {
+      "name": "Transactions API",
+      "kind": "api",
+      "labels": ["transactions_api", "transactions-api", "tax_authority"]
+    },
+    "agencies-mcp": {
+      "name": "Agencies MCP",
+      "kind": "api",
+      "labels": ["agencies_mcp", "agencies-mcp-server"]
+    },
+    "llm-gateway": {
+      "name": "LLM Gateway",
+      "kind": "api",
+      "labels": ["llm_gateway"]
+    },
+    "obo-actor-token": {
+      "name": "OBO Actor Token",
+      "kind": "other",
+      "labels": ["obo_actor_token"]
+    }
+  }
+}

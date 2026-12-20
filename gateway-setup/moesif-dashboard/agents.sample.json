@@ -1,8 +1,0 @@
-{
-  "_comment": "Copy to agents.local.json (gitignored). Keys are what identifies an agent on an event: its gateway application name (metadata.applicationName, LLM calls made with the application's API key), the agent id in act.sub (calls made with an OBO token), or the gateway client_id (metadata.auth.credentialId). Map them all to one display name, so each agent's LLM and tool calls land together. Several keys may share one name. Listing a key here also marks it as an agent: a caller that is not listed here, has no Moesif profile with user_type agent and never appears in act.sub counts as an app.",
-  "Bank of Asgard - Transactions Agent": "Transactions Agent",
-  "<transactions-agent-act-sub>": "Transactions Agent",
-  "Bank of Asgard - Savings Goals Agent": "Savings Agent",
-  "Bank of Asgard - Tax Agent": "Tax Agent",
-  "Bank of Asgard - Digest Agent": "Spending Digest Agent"
-}
