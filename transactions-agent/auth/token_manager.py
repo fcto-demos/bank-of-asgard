@@ -1,9 +1,9 @@
 import logging
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from cachetools import TTLCache
 
-from .models import AuthConfig
+from .models import AuthConfig, OAuthTokenType
 
 from asgardeo.models import OAuthToken
 
@@ -55,6 +55,10 @@ class TokenManager:
         """Drop a cached token, e.g. one a resource server refused, so the next lookup
         fetches (or asks consent for) a new one."""
         self.token_store.pop(self._create_cache_key(config), None)
+
+    def tokens(self, token_type: OAuthTokenType) -> List[OAuthToken]:
+        """The cached tokens of one type, whatever their scopes."""
+        return [token for key, token in list(self.token_store.items()) if key[1] == token_type]
 
     def _create_cache_key(self, config: AuthConfig) -> Tuple:
         """Create a cache key from auth configuration.

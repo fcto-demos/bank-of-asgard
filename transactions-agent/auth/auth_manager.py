@@ -4,8 +4,10 @@ import inspect
 import json
 import logging
 import secrets
+import time
 from typing import Awaitable, Callable, Dict, List, Optional, Tuple, get_type_hints
 
+import httpx
 
 from .models import AuthConfig, AuthRequestMessage, OAuthTokenType
 from .token_manager import DEFAULT_TOKEN_STORE_MAX_SIZE, DEFAULT_TOKEN_STORE_TTL, TokenManager
@@ -41,6 +43,9 @@ def _act_sub(claims: dict) -> Optional[str]:
 
 # Configuration constants
 DEFAULT_AUTHORIZATION_TIMEOUT = 300  # 5 minutes in seconds
+# RFC 8693 identifiers (not secrets).
+TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange"  # noqa: S105
+ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"  # noqa: S105
 
 
 class AutogenAuthManager:
@@ -185,6 +190,81 @@ class AutogenAuthManager:
             self._token_manager.add_token(config, token)
 
         return token
+
+    def current_obo_token(self, margin_s: int = 60) -> Optional[str]:
+        """The user's delegation this session already holds: the cached OBO access token that
+        expires last, if it is still valid for at least margin_s seconds. Never starts a
+        consent flow — None when the user hasn't consented to anything (yet)."""
+        best: Optional[str] = None
+        best_exp = time.time() + margin_s
+        for token in self._token_manager.tokens(OAuthTokenType.OBO_TOKEN):
+            exp = _jwt_claims(token.access_token).get("exp")
+            if isinstance(exp, (int, float)) and exp > best_exp:
+                best, best_exp = token.access_token, exp
+        return best
+
+    async def exchange_token(self, subject_token: str, actor_token: str, audience: str,
+                             ssl_verify: bool = True) -> Optional[str]:
+        """RFC 8693 token exchange at the IdP: the user's delegation (subject_token, an OBO
+        token) and this agent's own token (actor_token) for an access token for `audience`.
+        The IdP keeps the subject's identity (sub = user, act.sub = agent, user claims) and
+        expiry, and narrows `aud` to the audience, which must be one configured on this app.
+        No scope is requested: the IdP only narrows scopes, and the audience is what the
+        target checks. The asgardeo SDK has no exchange call, so this is a plain POST.
+
+        Returns the new access token, or None when the IdP refuses (logged, and audited as
+        token_exchange_failed) — the caller decides what to fall back to."""
+        subject = _jwt_claims(subject_token)
+        common: dict = dict(
+            service="transactions-agent", grant_type=TOKEN_EXCHANGE_GRANT,
+            client_id=self._config.client_id, resource=audience,
+            requested_by=self._agent_config.agent_id,
+        )
+        emit_token_event(
+            event="token_exchange_initiated", origin=self._agent_config.agent_id, destination="IS",
+            access_token=subject_token, kind="OBO_TOKEN",
+            sub=subject.get("sub"), act=_act_sub(subject), **common,
+        )
+        data = {
+            "grant_type": TOKEN_EXCHANGE_GRANT,
+            "client_id": self._config.client_id,
+            "subject_token": subject_token,
+            "subject_token_type": ACCESS_TOKEN_TYPE,
+            "actor_token": actor_token,
+            "actor_token_type": ACCESS_TOKEN_TYPE,
+            "requested_token_type": ACCESS_TOKEN_TYPE,
+            "audience": audience,
+        }
+        error: str
+        try:
+            async with httpx.AsyncClient(verify=ssl_verify, timeout=15) as client:
+                resp = await client.post(f"{self._config.base_url.rstrip('/')}/oauth2/token", data=data)
+            body = resp.json() if resp.status_code == 200 else None
+        except (httpx.HTTPError, ValueError) as e:
+            error = f"{type(e).__name__}: {e}"
+        else:
+            token = body.get("access_token") if isinstance(body, dict) else None
+            if isinstance(token, str) and token:
+                claims = _jwt_claims(token)
+                logger.info(
+                    "[TOKEN EXCHANGED] audience=%s aud=%r sub=%r act=%r exp=%s",
+                    audience, claims.get("aud"), claims.get("sub"), claims.get("act"), claims.get("exp"),
+                )
+                emit_token_event(
+                    event="token_exchanged", origin="IS", destination=self._agent_config.agent_id,
+                    access_token=token, kind="EXCHANGED_TOKEN",
+                    sub=claims.get("sub"), act=_act_sub(claims), aud=claims.get("aud"),
+                    exp=claims.get("exp"), **common,
+                )
+                return token
+            # An error answer carries no token, only the IdP's reason.
+            error = f"{resp.status_code} {resp.text[:300]}"
+        logger.warning("Token exchange for audience %s failed: %s", audience, error)
+        emit_token_event(
+            event="token_exchange_failed", origin="IS", destination=self._agent_config.agent_id,
+            kind="OBO_TOKEN", success=False, error=error, **common,
+        )
+        return None
 
     def forget_token(self, config: AuthConfig) -> None:
         """Drop the cached token for `config`, so the next get_oauth_token() fetches a new

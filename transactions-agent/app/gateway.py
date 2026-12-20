@@ -5,12 +5,16 @@ import json
 import logging
 import os
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 import httpx
+from cachetools import TTLCache
 
 from app.audit_log import emit_token_event
+from auth.auth_manager import AutogenAuthManager, _act_sub, _jwt_claims
+from auth.models import AuthConfig, OAuthTokenType
 
 logger = logging.getLogger(__name__)
 
@@ -248,10 +252,139 @@ class GatewayApiKeyAuth(httpx.Auth):
         yield request
 
 
-GatewayAuth = GatewayBearerAuth | GatewayApiKeyAuth
+# The chat session's auth manager, holding the user's OBO tokens once they consented to a
+# tool. Set per WebSocket session (set_llm_identity); a ContextVar follows the turn into
+# its tasks and in-process sub-agents, so each LLM call finds its own session's user.
+_llm_identity: ContextVar[AutogenAuthManager | None] = ContextVar("llm_identity", default=None)
+
+# Leeway before a token's exp: a token about to expire isn't sent.
+_EXPIRY_MARGIN_S = 60
 
 
-def build_gateway_auths(ssl_verify: bool = True) -> tuple[GatewayAuth, GatewayAuth]:
+def set_llm_identity(manager: AutogenAuthManager | None) -> None:
+    """Who the current session's LLM calls are made for (GATEWAY_AUTH_MODE=identity)."""
+    _llm_identity.set(manager)
+
+
+def _valid_for(token: str) -> float:
+    """Seconds until the token's exp, minus the margin (<= 0: don't use it)."""
+    exp = _jwt_claims(token).get("exp")
+    return (exp - time.time() - _EXPIRY_MARGIN_S) if isinstance(exp, (int, float)) else 0.0
+
+
+class LlmIdentity:
+    """Who an LLM call is made for (GATEWAY_AUTH_MODE=identity), so the gateway's analytics
+    record it:
+
+      - no user yet (or no consent yet): the agent's own token — sub = the agent;
+      - once the user consented to a tool: the OBO token the session holds, exchanged at the
+        IdP for the gateway's audience — sub = the user, act.sub = the agent.
+
+    The exchanged token is cached until it expires, which is when the OBO token expires. It
+    never starts a consent flow: calling the LLM is the agent's own right (the gateway checks
+    the `aud`), the user is only who it is attributed to. A refused exchange falls back to
+    the agent token, and that subject isn't retried for a few minutes. One instance serves
+    both gateway endpoints, so a user's token is exchanged once, not once per endpoint.
+    """
+
+    def __init__(self, agent_manager: AutogenAuthManager, audience: str, ssl_verify: bool = True):
+        self._agent = agent_manager
+        self._audience = audience
+        self._ssl_verify = ssl_verify
+        self._agent_config = AuthConfig(scopes=[], token_type=OAuthTokenType.AGENT_TOKEN, resource="llm_gateway")
+        # Keyed by a hash of the subject (OBO) token, never the token itself.
+        self._exchanged: TTLCache[str, str] = TTLCache(maxsize=1000, ttl=3600)
+        self._refused: TTLCache[str, bool] = TTLCache(maxsize=1000, ttl=300)
+        self._lock = asyncio.Lock()
+
+    async def _agent_token(self) -> str:
+        token = await self._agent.get_oauth_token(self._agent_config)
+        if token and _valid_for(token.access_token) <= 0:
+            self._agent.forget_token(self._agent_config)  # cached past its exp: fetch a new one
+            token = await self._agent.get_oauth_token(self._agent_config)
+        if not token:
+            raise RuntimeError("could not get the agent's token for the LLM gateway")
+        return token.access_token
+
+    async def _exchanged_token(self, subject: str) -> str | None:
+        key = hashlib.sha256(subject.encode()).hexdigest()
+        async with self._lock:  # one exchange per subject, however many calls wait on it
+            cached = self._exchanged.get(key)
+            if cached and _valid_for(cached) > 0:
+                return cached
+            if key in self._refused:
+                return None
+            token = await self._agent.exchange_token(
+                subject, await self._agent_token(), self._audience, ssl_verify=self._ssl_verify)
+            if token:
+                self._exchanged[key] = token
+            else:
+                self._refused[key] = True
+            return token
+
+    async def token(self) -> tuple[str, str]:
+        """(token, its kind) for the current session's next LLM call."""
+        session = _llm_identity.get()
+        subject = session.current_obo_token(_EXPIRY_MARGIN_S) if session else None
+        if subject:
+            exchanged = await self._exchanged_token(subject)
+            if exchanged:
+                return exchanged, "EXCHANGED_TOKEN"
+        return await self._agent_token(), "AGENT_TOKEN"
+
+
+class IdentityTokenAuth(httpx.Auth):
+    """httpx auth handler for one gateway endpoint in GATEWAY_AUTH_MODE=identity: the token
+    LlmIdentity chooses, in Authorization, plus the endpoint's API key when one is set.
+
+    The key names the calling application: the WSO2 AI Gateway knows an application only
+    through the key it issued, so a token alone reaches the analytics without one. A gateway
+    in mixed mode checks the key on every request and the token whenever one is present.
+    Without a key, the Anthropic SDK's placeholder x-api-key header is removed instead, so it
+    can't pass for one (header names are case-insensitive: x-api-key is X-API-Key).
+    """
+
+    requires_request_body = True  # message_kind() reads the body
+
+    def __init__(self, identity: LlmIdentity, api_key: str | None = None, header_name: str = "X-API-Key"):
+        self._identity = identity
+        self._api_key = api_key
+        self._header_name = header_name
+
+    async def auth_headers(self) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {(await self._identity.token())[0]}"}
+        if self._api_key:
+            headers[self._header_name] = self._api_key
+        return headers
+
+    def cached_auth_headers(self) -> dict[str, str]:
+        return {}  # chooses per session and call: nothing to hand out off the event loop
+
+    async def async_auth_flow(self, request):
+        token, kind = await self._identity.token()
+        if "x-api-key" in request.headers:
+            del request.headers["x-api-key"]
+        if self._api_key:
+            request.headers[self._header_name] = self._api_key
+        request.headers["Authorization"] = f"Bearer {token}"
+        request.headers[MESSAGE_KIND_HEADER] = message_kind(request.content)
+        log_request_fingerprint(request.content)
+        claims = _jwt_claims(token)
+        emit_token_event(
+            service="transactions-agent", event="llm_call",
+            origin="transactions-agent", destination="choreo-gateway",
+            access_token=token, kind=kind, resource="llm_gateway", requested_by="transactions-agent",
+            sub=claims.get("sub"), act=_act_sub(claims),
+        )
+        yield request
+
+
+GatewayAuth = GatewayBearerAuth | GatewayApiKeyAuth | IdentityTokenAuth
+
+
+def build_gateway_auths(
+    ssl_verify: bool = True, agent_manager: AutogenAuthManager | None = None,
+) -> tuple[GatewayAuth, GatewayAuth]:
     """(v1 auth, v2 auth) for the two gateway endpoints, per GATEWAY_AUTH_MODE.
 
     oauth (default): one client-credentials token manager shared by both endpoints.
@@ -259,8 +392,30 @@ def build_gateway_auths(ssl_verify: bool = True) -> tuple[GatewayAuth, GatewayAu
     Gateway issues keys per LLM proxy, so the two endpoints usually need different keys.
     GATEWAY_API_KEY_SECURED falls back to GATEWAY_API_KEY for gateways with one key for
     both. A missing key or unknown mode fails at startup, not on the first LLM call.
+    identity: the agent's own token, or a token exchanged from the session user's OBO token
+    (LlmIdentity), for the audience LLM_GATEWAY_AUDIENCE (default llm_gateway), together with
+    the same API keys as apikey mode, which name the application at the gateway. The keys
+    are optional here: a gateway that checks only tokens doesn't need them. Needs
+    agent_manager: the agent's process-wide auth manager (no consent handler).
     """
     mode = os.environ.get("GATEWAY_AUTH_MODE", "oauth").strip().lower()
+    if mode == "identity":
+        if agent_manager is None:
+            raise ValueError("GATEWAY_AUTH_MODE=identity is only supported by the langchain agent.")
+        audience = os.environ.get("LLM_GATEWAY_AUDIENCE", "").strip() or "llm_gateway"
+        identity = LlmIdentity(agent_manager, audience, ssl_verify=ssl_verify)
+        api_key = os.environ.get("GATEWAY_API_KEY") or None
+        api_key_secured = os.environ.get("GATEWAY_API_KEY_SECURED") or api_key
+        header_name = os.environ.get("GATEWAY_API_KEY_HEADER", "X-API-Key")
+        if api_key:
+            logger.info("Gateway auth: caller identity (agent token, or exchanged for audience %r) "
+                        "+ API key (header %r)", audience, header_name)
+        else:
+            logger.warning("Gateway auth: caller identity (agent token, or exchanged for audience %r), "
+                           "no API key — GATEWAY_API_KEY is unset, so the gateway can't tell which "
+                           "application calls (and refuses the call in mixed mode)", audience)
+        return (IdentityTokenAuth(identity, api_key, header_name),
+                IdentityTokenAuth(identity, api_key_secured, header_name))
     if mode == "apikey":
         api_key = os.environ.get("GATEWAY_API_KEY")
         if not api_key:
@@ -275,7 +430,7 @@ def build_gateway_auths(ssl_verify: bool = True) -> tuple[GatewayAuth, GatewayAu
                 GatewayApiKeyAuth(api_key_secured, header_name=header_name))
     if mode != "oauth":
         raise ValueError(
-            f"GATEWAY_AUTH_MODE={mode!r} is not recognised — use 'oauth' or 'apikey'."
+            f"GATEWAY_AUTH_MODE={mode!r} is not recognised — use 'oauth', 'apikey' or 'identity'."
         )
     logger.info("Gateway auth: OAuth2 client credentials")
     auth = GatewayBearerAuth(GatewayTokenManager(

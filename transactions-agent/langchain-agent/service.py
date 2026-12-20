@@ -52,7 +52,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.a2a_client import A2AAgentClient, A2AUnreachableError, http_status
 from app.audit_log import emit_token_event, register_actor_name, set_session, set_transaction
-from app.gateway import GatewayAuth, build_gateway_auths, guardrail_reason
+from app.gateway import GatewayAuth, build_gateway_auths, guardrail_reason, set_llm_identity
 from app.prompt import (
     DEMO_VERSION, MAX_USER_MESSAGE_CHARS, MESSAGE_TOO_LONG_REPLY, WELCOME_MESSAGE,
     agent_system_prompt,
@@ -378,7 +378,11 @@ _GATEWAY_URL_PREFIXES: tuple[str, ...] = ()
 
 if _use_gateway:
     logger.info("LLM routing via WSO2 API Gateway (provider=%s)", llm_provider)
-    _gw_auth, _gw_auth_secured = build_gateway_auths(_ssl_verify)
+    # GATEWAY_AUTH_MODE=identity: the agent's own token for LLM calls with no user yet, and
+    # the actor token when exchanging a session user's OBO token — one process-wide manager,
+    # with no consent handler, since calling the LLM never asks the user anything.
+    _llm_agent_auth_manager = AutogenAuthManager(config=asgardeo_config, agent_config=agent_config)
+    _gw_auth, _gw_auth_secured = build_gateway_auths(_ssl_verify, agent_manager=_llm_agent_auth_manager)
     llm = _build_gateway_llm(os.environ["GATEWAY_BASE_URL"], _gw_auth)
     llm_secured = _build_gateway_llm(os.environ["GATEWAY_BASE_URL_SECURED"], _gw_auth_secured)
     logger.info("Gateway base URL: %s", os.environ["GATEWAY_BASE_URL"])
@@ -1297,6 +1301,9 @@ async def websocket_endpoint(websocket: WebSocket, secured: bool = False):
 
     auth_managers[session_id] = auth_manager
     websocket_connections[session_id] = websocket
+    # GATEWAY_AUTH_MODE=identity: this session's LLM calls go out for its user once they
+    # consented to a tool (their OBO token, exchanged), for the agent alone until then.
+    set_llm_identity(auth_manager)
 
     # Captures the end user's identity (decoded from the OBO token, never LLM-supplied)
     # the first time an OBO-authenticated tool runs, so SuggestSavingsGoal's call to the
